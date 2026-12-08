@@ -39,6 +39,9 @@ var _dry_fire_cooldown: float = 0.0
 var _muzzle_flash_timer: float = 0.0
 var _rng := RandomNumberGenerator.new()
 
+var _base_max_reserve: int = -1
+var _base_reload_time: float = -1.0
+
 # Viewmodel recoil spring state
 var recoil_offset_z: float = 0.0
 var recoil_rot_x: float = 0.0
@@ -51,11 +54,26 @@ var _muzzle_light: OmniLight3D
 
 func _ready() -> void:
 	_rng.randomize()
+	_capture_base_stats()
 	current_mag = magazine_size
 	current_reserve = max_reserve_ammo
 	_build_viewmodel()
 	_set_muzzle_flash_visible(false)
 	ammo_changed.emit(current_mag, current_reserve)
+
+
+func _capture_base_stats() -> void:
+	if _base_max_reserve < 0:
+		_base_max_reserve = max_reserve_ammo
+	if _base_reload_time < 0.0:
+		_base_reload_time = reload_time
+
+
+func apply_meta_upgrades(reserve_multiplier: float, reload_speed_bonus: float) -> void:
+	_capture_base_stats()
+	max_reserve_ammo = maxi(magazine_size, int(round(float(_base_max_reserve) * maxf(reserve_multiplier, 1.0))))
+	reload_time = maxf(0.35, _base_reload_time / (1.0 + maxf(reload_speed_bonus, 0.0)))
+	reset_ammo()
 
 
 func _process(delta: float) -> void:
@@ -139,7 +157,7 @@ func try_fire(camera: Camera3D, move_factor: float) -> bool:
 
 	# Muzzle flash & SFX
 	_trigger_muzzle_flash()
-	AudioManager.play_gunshot()
+	_play_fire_sfx()
 	_on_weapon_fired()
 
 	# Raycast hit detection + tracer
@@ -292,6 +310,10 @@ func _spawn_impact_burst(world_pos: Vector3, color: Color, radius: float) -> voi
 
 
 # Virtual hooks for subclasses
+func _play_fire_sfx() -> void:
+	AudioManager.play_gunshot()
+
+
 func _build_viewmodel() -> void:
 	pass
 

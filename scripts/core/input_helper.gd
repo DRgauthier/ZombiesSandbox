@@ -12,6 +12,8 @@ static func ensure_input_actions() -> void:
 	_ensure_key_action(&"sprint", [KEY_SHIFT])
 	_ensure_key_action(&"jump", [KEY_SPACE])
 	_ensure_key_action(&"reload", [KEY_R])
+	_ensure_key_action(&"interact", [KEY_E])
+	_ensure_key_action(&"throw_grenade", [KEY_G])
 	_ensure_mouse_action(&"fire", MOUSE_BUTTON_LEFT)
 
 

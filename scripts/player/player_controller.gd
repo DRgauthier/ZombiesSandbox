@@ -8,6 +8,8 @@ signal health_changed(current_hp: float, max_hp: float)
 signal player_damaged(amount: float, source_pos: Vector3)
 signal player_died()
 signal weapon_equipped(weapon: WeaponBase)
+signal grenades_changed(current_count: int, max_count: int)
+signal grenade_hit_confirmed(is_headshot: bool, is_kill: bool)
 
 const WALK_SPEED: float = 6.4
 const SPRINT_SPEED: float = 9.3
@@ -17,12 +19,20 @@ const GROUND_ACCEL: float = 16.0
 const GROUND_DECEL: float = 14.0
 const AIR_ACCEL: float = 4.5
 
-const MAX_HEALTH: float = 100.0
+const BASE_MAX_HEALTH: float = 100.0
 const REGEN_DELAY: float = 4.5
 const REGEN_RATE: float = 14.0
+const GRENADE_COOLDOWN: float = 0.65
 
-var current_health: float = MAX_HEALTH
+var max_health: float = BASE_MAX_HEALTH
+var current_health: float = BASE_MAX_HEALTH
 var is_dead: bool = false
+var combat_enabled: bool = true
+
+var max_grenades: int = 0
+var current_grenades: int = 0
+var _grenade_cooldown: float = 0.0
+var _projectile_container: Node3D
 
 var _head: Node3D
 var _camera: Camera3D
@@ -51,7 +61,8 @@ func _ready() -> void:
 
 	_build_player_nodes()
 	equip_weapon(StarterPistol.new())
-	health_changed.emit(current_health, MAX_HEALTH)
+	health_changed.emit(current_health, max_health)
+	grenades_changed.emit(current_grenades, max_grenades)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -69,11 +80,23 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(delta: float) -> void:
 	if is_dead:
 		return
+	if _grenade_cooldown > 0.0:
+		_grenade_cooldown = maxf(0.0, _grenade_cooldown - delta)
 
 	_update_movement(delta)
 	_update_weapon_input()
 	_update_camera_and_viewmodel(delta)
 	_update_health_regen(delta)
+
+
+func set_projectile_container(container: Node3D) -> void:
+	_projectile_container = container
+
+
+func set_combat_enabled(enabled: bool) -> void:
+	combat_enabled = enabled
+	if _weapon_pivot != null:
+		_weapon_pivot.visible = enabled
 
 
 func equip_weapon(weapon: WeaponBase) -> void:
@@ -92,14 +115,39 @@ func get_current_weapon() -> WeaponBase:
 	return _current_weapon
 
 
+func get_camera() -> Camera3D:
+	return _camera
+
+
 func refill_weapon_reserve(amount: int) -> void:
 	if _current_weapon != null:
 		_current_weapon.add_reserve_ammo(amount)
 
 
-func reset_for_new_run(spawn_transform: Transform3D) -> void:
+func apply_meta_loadout(loadout: Dictionary) -> void:
+	max_health = maxf(BASE_MAX_HEALTH, float(loadout.get("max_health", BASE_MAX_HEALTH)))
+	current_health = max_health
+
+	var weapon_id: String = String(loadout.get("weapon_id", MetaProgression.WEAPON_STARTER_PISTOL))
+	var weapon: WeaponBase = HeavyRevolver.new() if weapon_id == MetaProgression.WEAPON_HEAVY_REVOLVER else StarterPistol.new()
+	equip_weapon(weapon)
+
+	var reserve_mult: float = float(loadout.get("ammo_reserve_multiplier", 1.0))
+	var reload_bonus: float = float(loadout.get("reload_speed_bonus", 0.0))
+	weapon.apply_meta_upgrades(reserve_mult, reload_bonus)
+
+	max_grenades = maxi(0, int(loadout.get("starting_grenades", 0)))
+	current_grenades = max_grenades
+	_grenade_cooldown = 0.0
+
+	health_changed.emit(current_health, max_health)
+	grenades_changed.emit(current_grenades, max_grenades)
+
+
+func reset_for_hub(spawn_transform: Transform3D) -> void:
 	is_dead = false
-	current_health = MAX_HEALTH
+	max_health = MetaProgression.get_starting_max_health()
+	current_health = max_health
 	_time_since_damage = 99.0
 	velocity = Vector3.ZERO
 	global_transform = spawn_transform
@@ -111,24 +159,77 @@ func reset_for_new_run(spawn_transform: Transform3D) -> void:
 	_land_dip = 0.0
 	_head.rotation = Vector3.ZERO
 	_camera.fov = GameSettings.base_fov
-	if _current_weapon != null:
-		_current_weapon.reset_ammo()
-	health_changed.emit(current_health, MAX_HEALTH)
+	set_combat_enabled(false)
+	health_changed.emit(current_health, max_health)
+
+
+func reset_for_new_run(spawn_transform: Transform3D, meta_loadout: Dictionary = {}) -> void:
+	is_dead = false
+	_time_since_damage = 99.0
+	velocity = Vector3.ZERO
+	global_transform = spawn_transform
+	_pitch_rad = 0.0
+	_recoil_pitch_offset = 0.0
+	_recoil_yaw_offset = 0.0
+	_damage_punch_roll = 0.0
+	_crosshair_kick = 0.0
+	_land_dip = 0.0
+	_head.rotation = Vector3.ZERO
+	_camera.fov = GameSettings.base_fov
+	set_combat_enabled(true)
+
+	if not meta_loadout.is_empty():
+		apply_meta_loadout(meta_loadout)
+	else:
+		max_health = BASE_MAX_HEALTH
+		current_health = max_health
+		max_grenades = 0
+		current_grenades = 0
+		if _current_weapon != null:
+			_current_weapon.reset_ammo()
+		health_changed.emit(current_health, max_health)
+		grenades_changed.emit(current_grenades, max_grenades)
 
 
 func take_damage(amount: float, source_pos: Vector3) -> void:
-	if is_dead or amount <= 0.0:
+	if is_dead or not combat_enabled or amount <= 0.0:
 		return
 	current_health = maxf(0.0, current_health - amount)
 	_time_since_damage = 0.0
 	_damage_punch_roll = deg_to_rad(5.5 if randf() > 0.5 else -5.5)
 	AudioManager.play_player_hit()
-	health_changed.emit(current_health, MAX_HEALTH)
+	health_changed.emit(current_health, max_health)
 	player_damaged.emit(amount, source_pos)
 
 	if current_health <= 0.0:
 		is_dead = true
 		player_died.emit()
+
+
+func throw_frag_grenade() -> bool:
+	if is_dead or not combat_enabled:
+		return false
+	if current_grenades <= 0 or _grenade_cooldown > 0.0:
+		return false
+
+	current_grenades -= 1
+	_grenade_cooldown = GRENADE_COOLDOWN
+	grenades_changed.emit(current_grenades, max_grenades)
+
+	var grenade := FragGrenade.new()
+	grenade.detonated.connect(_on_grenade_detonated)
+	var parent_node: Node = _projectile_container if (_projectile_container != null and is_instance_valid(_projectile_container)) else get_parent()
+	parent_node.add_child(grenade)
+
+	var forward: Vector3 = -_camera.global_transform.basis.z
+	var right: Vector3 = _camera.global_transform.basis.x
+	var spawn_pos: Vector3 = _camera.global_position + forward * 0.72 + right * 0.16 - Vector3(0.0, 0.08, 0.0)
+	var throw_vel: Vector3 = forward * 15.5 + Vector3.UP * 4.4 + velocity * 0.35
+	grenade.launch(spawn_pos, throw_vel)
+
+	AudioManager.play_grenade_throw()
+	_crosshair_kick = minf(_crosshair_kick + 0.65, 1.8)
+	return true
 
 
 func get_crosshair_spread() -> float:
@@ -202,7 +303,14 @@ func _update_movement(delta: float) -> void:
 
 
 func _update_weapon_input() -> void:
-	if _current_weapon == null or not InputHelper.is_mouse_captured():
+	if not combat_enabled or not InputHelper.is_mouse_captured():
+		return
+
+	if Input.is_action_just_pressed(&"throw_grenade"):
+		if throw_frag_grenade():
+			return
+
+	if _current_weapon == null:
 		return
 
 	if Input.is_action_just_pressed(&"reload"):
@@ -231,6 +339,9 @@ func _update_camera_and_viewmodel(delta: float) -> void:
 	# Smooth sprint FOV shift
 	var target_fov: float = GameSettings.base_fov + (GameSettings.sprint_fov_bonus if _is_sprinting else 0.0)
 	_camera.fov = lerpf(_camera.fov, target_fov, minf(delta * 10.0, 1.0))
+
+	if not combat_enabled:
+		return
 
 	# Movement bobbing + mouse sway + landing dip + sprint cant + reload tilt
 	var horiz_speed: float = Vector2(velocity.x, velocity.z).length()
@@ -269,15 +380,24 @@ func _update_camera_and_viewmodel(delta: float) -> void:
 
 
 func _update_health_regen(delta: float) -> void:
+	if not combat_enabled:
+		return
 	_time_since_damage += delta
-	if _time_since_damage >= REGEN_DELAY and current_health < MAX_HEALTH:
+	if _time_since_damage >= REGEN_DELAY and current_health < max_health:
 		var prev_hp: float = current_health
-		current_health = minf(MAX_HEALTH, current_health + REGEN_RATE * delta)
+		current_health = minf(max_health, current_health + REGEN_RATE * delta)
 		if not is_equal_approx(prev_hp, current_health):
-			health_changed.emit(current_health, MAX_HEALTH)
+			health_changed.emit(current_health, max_health)
 
 
 func _on_weapon_fired(pitch_kick: float, yaw_kick: float, spread_kick: float) -> void:
 	_recoil_pitch_offset = minf(_recoil_pitch_offset + pitch_kick, deg_to_rad(10.0))
 	_recoil_yaw_offset = clampf(_recoil_yaw_offset + yaw_kick, deg_to_rad(-4.0), deg_to_rad(4.0))
 	_crosshair_kick = minf(_crosshair_kick + spread_kick, 1.8)
+
+
+func _on_grenade_detonated(_world_pos: Vector3, enemies_hit: int, enemies_killed: int) -> void:
+	if enemies_hit > 0:
+		AudioManager.play_hitmarker()
+		grenade_hit_confirmed.emit(false, enemies_killed > 0)
+

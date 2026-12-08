@@ -71,6 +71,7 @@ func configure_stats(health_val: float, speed_val: float, damage_val: float, pla
 
 
 func _ready() -> void:
+	add_to_group(&"zombies")
 	_rng.randomize()
 	_anim_phase = _rng.randf_range(0.0, TAU)
 	_groan_timer = _rng.randf_range(2.2, 6.5)
