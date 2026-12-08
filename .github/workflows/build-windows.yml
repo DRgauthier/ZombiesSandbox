@@ -1,0 +1,95 @@
+name: Build Windows Standalone (.exe)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_RELEASE_TAG: "4.7.2-stable"
+  GODOT_TEMPLATE_DIR: "4.7.2.stable"
+  EXPORT_PRESET: "Windows Desktop"
+  EXPORT_OUTPUT: "build/windows/ZombiesPC.exe"
+
+jobs:
+  build-windows:
+    name: Export Windows 64-bit Single-File Executable
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Godot 4.7.2 binary and export templates
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/godot-ci
+            ~/.local/share/godot/export_templates/${{ env.GODOT_TEMPLATE_DIR }}
+          key: godot-${{ env.GODOT_RELEASE_TAG }}-win64-templates-v1
+
+      - name: Install Godot 4.7.2 headless and export templates
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/godot-ci"
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"
+
+          GODOT_BIN_ZIP="Godot_v${GODOT_RELEASE_TAG}_linux.x86_64.zip"
+          TEMPLATES_TPZ="Godot_v${GODOT_RELEASE_TAG}_export_templates.tpz"
+          BASE_URL="https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE_TAG}"
+
+          echo "Downloading Godot ${GODOT_RELEASE_TAG}..."
+          curl -fSL "${BASE_URL}/${GODOT_BIN_ZIP}" -o "$HOME/.cache/godot-ci/${GODOT_BIN_ZIP}"
+          unzip -o "$HOME/.cache/godot-ci/${GODOT_BIN_ZIP}" -d "$HOME/.cache/godot-ci"
+          chmod +x "$HOME/.cache/godot-ci/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
+          rm -f "$HOME/.cache/godot-ci/${GODOT_BIN_ZIP}"
+
+          echo "Downloading export templates ${GODOT_RELEASE_TAG}..."
+          curl -fSL "${BASE_URL}/${TEMPLATES_TPZ}" -o "/tmp/${TEMPLATES_TPZ}"
+          unzip -o -j "/tmp/${TEMPLATES_TPZ}" "templates/*" -d "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"
+          rm -f "/tmp/${TEMPLATES_TPZ}"
+
+      - name: Verify Godot installation
+        run: |
+          set -euo pipefail
+          GODOT_BIN="$HOME/.cache/godot-ci/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
+          "$GODOT_BIN" --version
+          ls -la "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}/windows_release_x86_64.exe"
+
+      - name: Import project resources
+        run: |
+          set -euo pipefail
+          GODOT_BIN="$HOME/.cache/godot-ci/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
+          "$GODOT_BIN" --headless --path . --import --quit
+
+      - name: Export single-file Windows release executable
+        run: |
+          set -euo pipefail
+          GODOT_BIN="$HOME/.cache/godot-ci/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
+          mkdir -p "$(dirname "${EXPORT_OUTPUT}")"
+          "$GODOT_BIN" --headless --path . --export-release "${EXPORT_PRESET}" "${EXPORT_OUTPUT}"
+
+      - name: Verify single-file executable output
+        run: |
+          set -euo pipefail
+          test -s "${EXPORT_OUTPUT}"
+          if ls build/windows/*.pck >/dev/null 2>&1; then
+            echo "ERROR: Unexpected separate .pck file detected; Embed PCK must be enabled."
+            exit 1
+          fi
+          ls -lh "${EXPORT_OUTPUT}"
+
+      - name: Upload Windows standalone artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zombies-pc-m1-windows
+          path: build/windows/ZombiesPC.exe
+          if-no-files-found: error
+          retention-days: 30
