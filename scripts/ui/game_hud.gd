@@ -30,6 +30,7 @@ var _hub_group: Control
 var _crosshair: CrosshairOverlay
 var _hub_center_dot: ColorRect
 var _damage_vignette: ColorRect
+var _nuke_flash_rect: ColorRect
 var _headshot_toast: Label
 
 # Combat HUD controls
@@ -48,6 +49,7 @@ var _grenade_label: Label
 var _reload_bar: ProgressBar
 var _reload_hint_label: Label
 
+var _wave_label: Label
 var _objective_label: Label
 var _threat_label: Label
 var _threat_bar: ProgressBar
@@ -56,6 +58,12 @@ var _kills_label: Label
 var _backpack_label: Label
 var _seed_label: Label
 var _banner_label: Label
+
+# Active Perk / Power-Up Buff HUD (Insta-Kill timer)
+var _perk_status_panel: PanelContainer
+var _perk_status_label: Label
+var _perk_status_bar: ProgressBar
+var _perk_status_style: StyleBoxFlat
 
 # Extraction HUD controls (3D waypoints + interior hold progress)
 var _bus_waypoint_panel: PanelContainer
@@ -116,9 +124,12 @@ var _summary_scraps_label: Label
 var _summary_balance_label: Label
 
 var _damage_flash_alpha: float = 0.0
+var _nuke_flash_alpha: float = 0.0
 var _low_health_ratio: float = 1.0
 var _banner_timer: float = 0.0
 var _headshot_toast_timer: float = 0.0
+var _insta_kill_active: bool = false
+var _insta_kill_remaining: float = 0.0
 
 
 func _ready() -> void:
@@ -145,6 +156,17 @@ func _process(delta: float) -> void:
 
 		_damage_vignette.color = Color(0.72, 0.04, 0.04, clampf(_damage_flash_alpha + low_hp_pulse, 0.0, 0.62))
 
+		if _nuke_flash_alpha > 0.0 and _nuke_flash_rect != null:
+			_nuke_flash_alpha = maxf(0.0, _nuke_flash_alpha - delta * 0.85)
+			_nuke_flash_rect.color = Color(0.86, 1.0, 0.88, clampf(_nuke_flash_alpha, 0.0, 0.88))
+
+		if _insta_kill_active and _perk_status_panel != null and _perk_status_panel.visible:
+			if _insta_kill_remaining <= 5.0:
+				var blink: float = 0.45 + 0.55 * absf(sin(Time.get_ticks_msec() * 0.015))
+				_perk_status_panel.modulate.a = blink
+			else:
+				_perk_status_panel.modulate.a = 1.0
+
 		# Smooth rolling points counter animation
 		if _points_label != null and not is_equal_approx(_displayed_points, float(_target_points)):
 			var diff: float = float(_target_points) - _displayed_points
@@ -154,6 +176,9 @@ func _process(delta: float) -> void:
 	else:
 		_damage_flash_alpha = 0.0
 		_damage_vignette.color = Color(0.72, 0.04, 0.04, 0.0)
+		_nuke_flash_alpha = 0.0
+		if _nuke_flash_rect != null:
+			_nuke_flash_rect.color = Color(0.86, 1.0, 0.88, 0.0)
 
 	if _banner_timer > 0.0:
 		_banner_timer -= delta
@@ -177,6 +202,13 @@ func set_mode(new_mode: HUDMode) -> void:
 	if _mode == HUDMode.HUB:
 		_low_health_ratio = 1.0
 		_damage_flash_alpha = 0.0
+		_nuke_flash_alpha = 0.0
+		_insta_kill_active = false
+		_insta_kill_remaining = 0.0
+		if _nuke_flash_rect != null:
+			_nuke_flash_rect.color = Color(0.86, 1.0, 0.88, 0.0)
+		if _perk_status_panel != null:
+			_perk_status_panel.visible = false
 		_headshot_toast.visible = false
 		_bus_waypoint_panel.visible = false
 		_beacon_waypoint_panel.visible = false
@@ -279,6 +311,12 @@ func update_health(current_hp: float, max_hp: float) -> void:
 
 func flash_damage() -> void:
 	_damage_flash_alpha = 0.44
+
+
+func flash_nuke() -> void:
+	_nuke_flash_alpha = 0.85
+	if _nuke_flash_rect != null:
+		_nuke_flash_rect.color = Color(0.86, 1.0, 0.88, _nuke_flash_alpha)
 
 
 func update_points(new_total: int, delta_amount: int, reason: String = "") -> void:
@@ -434,6 +472,62 @@ func update_zone_telemetry(
 		_threat_fill_style.bg_color = Color(0.96, 0.44, 0.16)
 	else:
 		_threat_fill_style.bg_color = Color(0.94, 0.18, 0.18)
+
+
+func update_wave_telemetry(
+	wave_number: int,
+	wave_phase: int,
+	next_wave: int,
+	zombies_remaining: int,
+	total_in_wave: int,
+	intermission_left: float,
+	intermission_dur: float,
+	objective_text: String,
+	objective_color: Color
+) -> void:
+	_objective_label.text = objective_text
+	_objective_label.add_theme_color_override("font_color", objective_color)
+
+	if wave_phase == Director.WavePhase.INTERMISSION:
+		var secs: int = maxi(0, int(ceil(intermission_left)))
+		if wave_number <= 0:
+			_wave_label.text = "WAVE %d INCOMING" % maxi(next_wave, 1)
+			_threat_label.text = "PREPARE FOR WAVE %d   —   %ds" % [maxi(next_wave, 1), secs]
+		else:
+			_wave_label.text = "INTERMISSION   —   WAVE %d" % maxi(next_wave, 1)
+			_threat_label.text = "NEXT WAVE IN %ds  (REFILL AMMO)" % secs
+		_wave_label.add_theme_color_override("font_color", Color(0.38, 0.94, 0.84))
+		var ratio: float = clampf(intermission_left / maxf(intermission_dur, 0.1), 0.0, 1.0)
+		_threat_bar.value = ratio * 100.0
+		_threat_fill_style.bg_color = Color(0.28, 0.86, 0.78)
+	else:
+		var w: int = maxi(wave_number, 1)
+		_wave_label.text = "WAVE %d" % w
+		_wave_label.add_theme_color_override("font_color", Color(1.0, 0.34, 0.24))
+		_threat_label.text = "ZOMBIES REMAINING:  %d / %d" % [maxi(zombies_remaining, 0), maxi(total_in_wave, 1)]
+		var ratio: float = clampf(float(zombies_remaining) / float(maxi(total_in_wave, 1)), 0.0, 1.0)
+		_threat_bar.value = ratio * 100.0
+		if ratio > 0.50:
+			_threat_fill_style.bg_color = Color(0.94, 0.22, 0.18)
+		elif ratio > 0.20:
+			_threat_fill_style.bg_color = Color(0.96, 0.56, 0.16)
+		else:
+			_threat_fill_style.bg_color = Color(0.98, 0.82, 0.22)
+
+
+func update_insta_kill_hud(active: bool, seconds_remaining: float, max_duration: float = 30.0) -> void:
+	_insta_kill_active = active and seconds_remaining > 0.0
+	_insta_kill_remaining = maxf(seconds_remaining, 0.0)
+	if _perk_status_panel == null:
+		return
+	var blocked: bool = (_mode != HUDMode.COMBAT) or _pause_overlay.visible or _game_over_overlay.visible or _deploy_overlay.visible
+	_perk_status_panel.visible = _insta_kill_active and (not blocked)
+	if _insta_kill_active:
+		var secs: int = maxi(1, int(ceil(_insta_kill_remaining)))
+		_perk_status_label.text = "INSTA-KILL ACTIVE  —  %02ds" % secs
+		_perk_status_bar.value = clampf((_insta_kill_remaining / maxf(max_duration, 0.1)) * 100.0, 0.0, 100.0)
+	else:
+		_perk_status_panel.modulate.a = 1.0
 
 
 func update_run_stats(kills: int, headshots: int, backpack_scraps: int, district_name: String, zone_seed: int) -> void:
@@ -624,12 +718,15 @@ func set_run_debrief_visible(show_debrief: bool, data: Dictionary = {}) -> void:
 		_bus_waypoint_panel.visible = false
 		_beacon_waypoint_panel.visible = false
 		_extraction_hold_panel.visible = false
+		if _perk_status_panel != null:
+			_perk_status_panel.visible = false
 		set_interaction_prompt("")
 
 		var extracted: bool = bool(data.get("extracted", false))
 		var reason: String = String(data.get("reason", "OVERRUN"))
 		var sector: String = String(data.get("district_name", "QUARANTINE SECTOR"))
 		var seed_val: int = int(data.get("zone_seed", 0))
+		var wave_reached: int = int(data.get("wave_reached", 1))
 		var survival_sec: float = float(data.get("survival_seconds", 0.0))
 		var kills: int = int(data.get("kills", 0))
 		var headshots: int = int(data.get("headshots", 0))
@@ -662,7 +759,7 @@ func set_run_debrief_visible(show_debrief: bool, data: Dictionary = {}) -> void:
 			_summary_balance_label.add_theme_color_override("font_color", Color(0.84, 0.86, 0.90))
 
 		_summary_sector_label.text = "SECTOR:  %s   (SEED #%d)" % [sector, seed_val]
-		_summary_time_label.text = "TIME SURVIVED:  %02d:%02d" % [mins, secs]
+		_summary_time_label.text = "WAVE REACHED:  %d   |   TIME SURVIVED:  %02d:%02d" % [maxi(wave_reached, 1), mins, secs]
 		_summary_kills_label.text = "TOTAL KILLS:  %d" % kills
 		_summary_headshots_label.text = "HEADSHOTS:  %d (%d%%)" % [headshots, hs_pct]
 
@@ -738,6 +835,14 @@ func _build_ui() -> void:
 	_damage_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_damage_vignette.color = Color(0.7, 0.04, 0.04, 0.0)
 	_hud_root.add_child(_damage_vignette)
+
+	# Fullscreen white-green nuclear flash overlay (triggered by Nuke perk drop)
+	_nuke_flash_rect = ColorRect.new()
+	_nuke_flash_rect.name = "NukeFlashOverlay"
+	_nuke_flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_nuke_flash_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_nuke_flash_rect.color = Color(0.86, 1.0, 0.88, 0.0)
+	_hud_root.add_child(_nuke_flash_rect)
 
 	# Combat HUD group
 	_combat_group = Control.new()
@@ -923,13 +1028,13 @@ func _build_hub_panels() -> void:
 
 
 func _build_top_zone_panels() -> void:
-	# Top-left: Extraction Timer / Objective + Dynamic Threat Meter
-	var top_left := _create_hud_panel(Vector2(24, 20), Vector2(318, 92))
+	# Top-left: Wave Counter, Zombies Remaining / Intermission Bar & Evac Objective
+	var top_left := _create_hud_panel(Vector2(24, 20), Vector2(332, 118))
 	top_left.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	top_left.offset_left = 24
 	top_left.offset_top = 20
-	top_left.offset_right = 342
-	top_left.offset_bottom = 112
+	top_left.offset_right = 356
+	top_left.offset_bottom = 138
 	_combat_group.add_child(top_left)
 
 	var vbox := VBoxContainer.new()
@@ -938,17 +1043,19 @@ func _build_top_zone_panels() -> void:
 	vbox.offset_top = 8
 	vbox.offset_right = -14
 	vbox.offset_bottom = -8
-	vbox.add_theme_constant_override("separation", 4)
+	vbox.add_theme_constant_override("separation", 3)
 	top_left.add_child(vbox)
 
-	_objective_label = Label.new()
-	_objective_label.text = "EVAC BUS IN 04:00"
-	_objective_label.add_theme_font_size_override("font_size", 21)
-	_objective_label.add_theme_color_override("font_color", Color(0.98, 0.84, 0.34))
-	vbox.add_child(_objective_label)
+	_wave_label = Label.new()
+	_wave_label.text = "WAVE 1 INCOMING"
+	_wave_label.add_theme_font_size_override("font_size", 24)
+	_wave_label.add_theme_color_override("font_color", Color(1.0, 0.34, 0.24))
+	_wave_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85))
+	_wave_label.add_theme_constant_override("outline_size", 4)
+	vbox.add_child(_wave_label)
 
 	_threat_label = Label.new()
-	_threat_label.text = "THREAT: LOW   |   HOSTILES: 0"
+	_threat_label.text = "PREPARE FOR WAVE 1   —   6s"
 	_threat_label.add_theme_font_size_override("font_size", 13)
 	_threat_label.add_theme_color_override("font_color", Color(0.86, 0.89, 0.94))
 	vbox.add_child(_threat_label)
@@ -956,7 +1063,7 @@ func _build_top_zone_panels() -> void:
 	_threat_bar = ProgressBar.new()
 	_threat_bar.min_value = 0.0
 	_threat_bar.max_value = 100.0
-	_threat_bar.value = 0.0
+	_threat_bar.value = 100.0
 	_threat_bar.show_percentage = false
 	_threat_bar.custom_minimum_size = Vector2(0, 10)
 	var t_bg := StyleBoxFlat.new()
@@ -964,10 +1071,67 @@ func _build_top_zone_panels() -> void:
 	t_bg.set_corner_radius_all(3)
 	_threat_bar.add_theme_stylebox_override("background", t_bg)
 	_threat_fill_style = StyleBoxFlat.new()
-	_threat_fill_style.bg_color = Color(0.28, 0.84, 0.58)
+	_threat_fill_style.bg_color = Color(0.28, 0.86, 0.78)
 	_threat_fill_style.set_corner_radius_all(3)
 	_threat_bar.add_theme_stylebox_override("fill", _threat_fill_style)
 	vbox.add_child(_threat_bar)
+
+	_objective_label = Label.new()
+	_objective_label.text = "EVAC BUS IN 04:00"
+	_objective_label.add_theme_font_size_override("font_size", 15)
+	_objective_label.add_theme_color_override("font_color", Color(0.98, 0.84, 0.34))
+	vbox.add_child(_objective_label)
+
+	# Top-center: Active Perk Drop Status Pill (Insta-Kill countdown)
+	_perk_status_panel = PanelContainer.new()
+	_perk_status_panel.name = "ActivePerkStatusPanel"
+	_perk_status_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_perk_status_panel.offset_left = -150
+	_perk_status_panel.offset_right = 150
+	_perk_status_panel.offset_top = 22
+	_perk_status_panel.offset_bottom = 78
+	_perk_status_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_perk_status_style = StyleBoxFlat.new()
+	_perk_status_style.bg_color = Color(0.18, 0.04, 0.04, 0.90)
+	_perk_status_style.border_color = Color(1.0, 0.28, 0.24, 0.96)
+	_perk_status_style.set_border_width_all(2)
+	_perk_status_style.set_corner_radius_all(8)
+	_perk_status_style.content_margin_left = 14
+	_perk_status_style.content_margin_right = 14
+	_perk_status_style.content_margin_top = 6
+	_perk_status_style.content_margin_bottom = 8
+	_perk_status_panel.add_theme_stylebox_override("panel", _perk_status_style)
+	_perk_status_panel.visible = false
+	_combat_group.add_child(_perk_status_panel)
+
+	var perk_box := VBoxContainer.new()
+	perk_box.add_theme_constant_override("separation", 5)
+	_perk_status_panel.add_child(perk_box)
+
+	_perk_status_label = Label.new()
+	_perk_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_perk_status_label.text = "INSTA-KILL ACTIVE  —  30s"
+	_perk_status_label.add_theme_font_size_override("font_size", 16)
+	_perk_status_label.add_theme_color_override("font_color", Color(1.0, 0.36, 0.30))
+	_perk_status_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.90))
+	_perk_status_label.add_theme_constant_override("outline_size", 4)
+	perk_box.add_child(_perk_status_label)
+
+	_perk_status_bar = ProgressBar.new()
+	_perk_status_bar.min_value = 0.0
+	_perk_status_bar.max_value = 100.0
+	_perk_status_bar.value = 100.0
+	_perk_status_bar.show_percentage = false
+	_perk_status_bar.custom_minimum_size = Vector2(0, 8)
+	var pk_bg := StyleBoxFlat.new()
+	pk_bg.bg_color = Color(0.09, 0.03, 0.03, 0.95)
+	pk_bg.set_corner_radius_all(3)
+	_perk_status_bar.add_theme_stylebox_override("background", pk_bg)
+	var pk_fill := StyleBoxFlat.new()
+	pk_fill.bg_color = Color(1.0, 0.26, 0.22)
+	pk_fill.set_corner_radius_all(3)
+	_perk_status_bar.add_theme_stylebox_override("fill", pk_fill)
+	perk_box.add_child(_perk_status_bar)
 
 	# Top-right: Kills, Headshots, Run Backpack Loot & Sector Seed
 	var top_right := _create_hud_panel(Vector2.ZERO, Vector2(336, 86))
@@ -1231,9 +1395,9 @@ func _build_waypoints_and_extraction_bar() -> void:
 	_squad_panel.name = "SquadStatusPanel"
 	_squad_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	_squad_panel.offset_left = 24
-	_squad_panel.offset_top = 122
-	_squad_panel.offset_right = 336
-	_squad_panel.offset_bottom = 200
+	_squad_panel.offset_top = 148
+	_squad_panel.offset_right = 356
+	_squad_panel.offset_bottom = 226
 	_squad_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var sq_style := StyleBoxFlat.new()
 	sq_style.bg_color = Color(0.06, 0.08, 0.12, 0.78)

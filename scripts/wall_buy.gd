@@ -68,9 +68,9 @@ func get_interaction_prompt(player: PlayerController) -> String:
 		if owned != null and owned.is_ammo_full():
 			prompt = "%s — AMMO FULL" % wname
 		else:
-			prompt = "Hold [F] to buy %s Ammo [Cost: %d]" % [wname, ammo_cost]
+			prompt = "[E / F] Refill %s Ammo [Cost: %d PTS]" % [wname, ammo_cost]
 	else:
-		prompt = "Hold [F] to buy %s [Cost: %d]" % [wname, weapon_cost]
+		prompt = "[E / F] Buy %s [Cost: %d PTS]" % [wname, weapon_cost]
 	prompt_updated.emit(prompt)
 	return prompt
 

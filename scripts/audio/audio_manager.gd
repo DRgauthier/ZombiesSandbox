@@ -73,6 +73,12 @@ var _buf_elem_fire: PackedVector2Array
 var _buf_elem_shock: PackedVector2Array
 var _buf_elem_cryo: PackedVector2Array
 
+# Perk / Power-Up drop procedural SFX buffers
+var _buf_powerup_spawn: PackedVector2Array
+var _buf_powerup_max_ammo: PackedVector2Array
+var _buf_powerup_insta_kill: PackedVector2Array
+var _buf_powerup_nuke: PackedVector2Array
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -322,6 +328,24 @@ func play_revive_complete() -> void:
 	_trigger_2d(_buf_beacon_complete, -2.0)
 
 
+func play_powerup_spawn(world_pos: Vector3 = Vector3.ZERO) -> void:
+	if world_pos != Vector3.ZERO:
+		_trigger_3d(_buf_powerup_spawn, world_pos, -2.0, 38.0)
+	_trigger_2d(_buf_powerup_spawn, -7.5)
+
+
+func play_powerup_max_ammo() -> void:
+	_trigger_2d(_buf_powerup_max_ammo, -1.5)
+
+
+func play_powerup_insta_kill() -> void:
+	_trigger_2d(_buf_powerup_insta_kill, -1.5)
+
+
+func play_powerup_nuke() -> void:
+	_trigger_2d(_buf_powerup_nuke, -0.5)
+
+
 func _build_voice_pools() -> void:
 	for i in range(POOL_2D_SIZE):
 		var p := AudioStreamPlayer.new()
@@ -489,6 +513,12 @@ func _presynthesize_sfx() -> void:
 	_buf_elem_fire = _synth_elem_fire()
 	_buf_elem_shock = _synth_elem_shock()
 	_buf_elem_cryo = _synth_elem_cryo()
+
+	# Perk / Power-Up drop SFX
+	_buf_powerup_spawn = _synth_powerup_spawn()
+	_buf_powerup_max_ammo = _synth_powerup_max_ammo()
+	_buf_powerup_insta_kill = _synth_powerup_insta_kill()
+	_buf_powerup_nuke = _synth_powerup_nuke()
 
 
 func _synth_gunshot(pitch_scale: float) -> PackedVector2Array:
@@ -1426,5 +1456,102 @@ func _synth_elem_cryo() -> PackedVector2Array:
 		var chime: float = (sin(TAU * 2349.3 * t) * 0.38 + sin(TAU * 3520.0 * t) * 0.28 + _rng.randf_range(-0.25, 0.25) * exp(-t * 24.0)) * env
 		out[i] = Vector2(clampf(chime * 0.8, -0.95, 0.95), clampf(chime * 0.8, -0.95, 0.95))
 	return out
+
+
+func _synth_powerup_spawn() -> PackedVector2Array:
+	# Bright crystalline ascending shimmer when a perk drop materializes
+	var duration: float = 0.55
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var notes: Array[float] = [659.25, 880.0, 1318.51]
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		for idx in range(notes.size()):
+			var st: float = float(idx) * 0.075
+			if t >= st:
+				var lt: float = t - st
+				var env: float = minf(lt / 0.008, 1.0) * exp(-lt * 7.5)
+				s += (sin(TAU * notes[idx] * lt) * 0.42 + sin(TAU * notes[idx] * 2.0 * lt) * 0.16) * env
+		out[i] = Vector2(clampf(s * 0.72, -0.95, 0.95), clampf(s * 0.72, -0.95, 0.95))
+	return out
+
+
+func _synth_powerup_max_ammo() -> PackedVector2Array:
+	# Heavy mechanical bolt rack + triumphant golden ascending chord
+	var duration: float = 0.85
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		# Quick metallic bolt clack at start
+		if t < 0.14:
+			s += (sin(TAU * 1820.0 * t) * 0.35 + _rng.randf_range(-0.4, 0.4)) * exp(-t * 38.0)
+		# Ascending bright power chord (C5 -> E5 -> G5 -> C6)
+		var chord_notes: Array[float] = [523.25, 659.25, 783.99, 1046.50]
+		for idx in range(chord_notes.size()):
+			var st: float = 0.05 + float(idx) * 0.055
+			if t >= st:
+				var lt: float = t - st
+				var env: float = minf(lt / 0.012, 1.0) * exp(-lt * 3.8)
+				s += (sin(TAU * chord_notes[idx] * lt) * 0.34 + sin(TAU * chord_notes[idx] * 0.5 * lt) * 0.18) * env
+		s = tanh(s * 1.15) * 0.84
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_powerup_insta_kill() -> PackedVector2Array:
+	# Menacing dark sub-bass drop + razor metallic reaper ring
+	var duration: float = 0.95
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var sub_phase: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var sub_freq: float = 110.0 * exp(-t * 2.8) + 36.0
+		sub_phase += TAU * sub_freq / SAMPLE_RATE
+		var sub: float = sin(sub_phase) * minf(t / 0.015, 1.0) * exp(-t * 2.4) * 0.72
+		# Ominous minor-second metallic slash overtones
+		var ring_env: float = minf(t / 0.008, 1.0) * exp(-t * 3.6)
+		var ring: float = (
+			sin(TAU * 587.33 * t) * 0.30 +
+			sin(TAU * 622.25 * t) * 0.26 +
+			sin(TAU * 1760.0 * t) * 0.18
+		) * ring_env
+		var slash: float = _rng.randf_range(-1.0, 1.0) * exp(-t * 32.0) * 0.42
+		var s: float = tanh((sub + ring + slash) * 1.35) * 0.86
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_powerup_nuke() -> PackedVector2Array:
+	# Massive concussive nuclear shockwave boom + sizzling radiation tail
+	var duration: float = 1.65
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var boom_phase: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, 0.09)
+		# Initial blinding flash crack
+		var crack: float = white * exp(-t * 24.0) * 0.75
+		# Deep rumbling shockwave drop
+		var freq: float = 140.0 * exp(-t * 4.5) + 28.0
+		boom_phase += TAU * freq / SAMPLE_RATE
+		var boom: float = sin(boom_phase) * minf(t / 0.012, 1.0) * exp(-t * 1.75) * 0.92
+		# Low-passed blast wave + faint high-pitched radiation shimmer
+		var rumble: float = lp * exp(-t * 1.65) * 0.85
+		var shimmer: float = sin(TAU * (880.0 * exp(-t * 1.2) + 220.0) * t) * exp(-t * 2.8) * 0.22
+		var s: float = tanh((crack + boom + rumble + shimmer) * 1.45) * 0.90
+		out[i] = Vector2(s, s)
+	return out
+
 
 

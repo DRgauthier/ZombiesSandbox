@@ -270,7 +270,7 @@ func update_objectives(delta: float, player_pos: Vector3, player_ref: PlayerCont
 			best_result = {
 				"type": "supply_crate",
 				"index": idx,
-				"prompt": "[E / F] Scavenge Supply Crate (Ammo + Medkit)",
+				"prompt": "[E / F] Scavenge Supply Crate (Medkit & Scraps)",
 			}
 
 	return best_result

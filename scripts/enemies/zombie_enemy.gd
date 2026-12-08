@@ -394,6 +394,8 @@ func receive_damage(
 	last_attacker_peer_id = attacker_peer_id
 	var cryo_mult: float = 1.25 if _cryo_timer > 0.0 else 1.0
 	var total_damage: float = base_damage * zone_multiplier * cryo_mult
+	if PowerUpManager.is_insta_kill_active:
+		total_damage = maxf(total_damage, current_health + 10.0)
 	current_health -= total_damage
 	sync_health = current_health
 
@@ -421,6 +423,19 @@ func receive_damage(
 		"is_kill": killed,
 		"damage": total_damage,
 	}
+
+
+func kill_by_nuke() -> bool:
+	if _is_dead or not _is_authoritative():
+		return false
+	current_health = 0.0
+	sync_health = 0.0
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		rpc_play_hit_flash.rpc(true)
+	else:
+		_trigger_hit_flash(true)
+	_enter_death_state(false, Vector3.UP)
+	return true
 
 
 @rpc("authority", "call_local", "unreliable")

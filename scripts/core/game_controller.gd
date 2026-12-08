@@ -22,11 +22,8 @@ enum GameState {
 const LOBBY_MENU_SCENE: PackedScene = preload("res://scenes/lobby_menu.tscn")
 const ZOMBIE_SCENE_PATH: String = "res://scenes/zombie.tscn"
 
-const SCAVENGE_PISTOL_AMMO: int = 16
-const SCAVENGE_REVOLVER_AMMO: int = 8
-const CRATE_PISTOL_AMMO: int = 36
-const CRATE_REVOLVER_AMMO: int = 18
 const CRATE_HEAL_AMOUNT: float = 30.0
+const CRATE_SCRAPS_BONUS: int = 10
 const PARTY_WIPE_RETURN_DELAY: float = 3.5
 
 var state: GameState = GameState.HUB
@@ -63,6 +60,7 @@ var _hub_world: HubWorld
 var _zone: ZoneGenerator
 var _bus_extraction: BusExtraction
 var _director: Director
+var _powerup_manager: PowerUpManager
 var _revive_system: ReviveSystem
 var _player: PlayerController
 var _hud: GameHUD
@@ -252,6 +250,8 @@ func enter_hub() -> void:
 	_auto_start_timer = -1.0
 	_director.stop_run()
 	_director.clear_all_enemies()
+	if _powerup_manager != null:
+		_powerup_manager.clear_all()
 	_revive_system.stop_for_hub()
 	_clear_projectiles()
 	_clear_active_world()
@@ -364,6 +364,10 @@ func get_director() -> Director:
 	return _director
 
 
+func get_powerup_manager() -> PowerUpManager:
+	return _powerup_manager
+
+
 func get_bus_extraction() -> BusExtraction:
 	return _bus_extraction
 
@@ -431,6 +435,8 @@ func _process_deploy_transition(delta: float) -> void:
 func _build_procedural_combat_zone(seed_override: int = -1, custom_bus_call_time: float = -1.0) -> void:
 	_director.stop_run()
 	_director.clear_all_enemies()
+	if _powerup_manager != null:
+		_powerup_manager.clear_all()
 	_clear_projectiles()
 	_clear_active_world()
 
@@ -444,6 +450,10 @@ func _build_procedural_combat_zone(seed_override: int = -1, custom_bus_call_time
 	_zone.beacon_progress_changed.connect(_on_beacon_progress_changed)
 	_zone.beacon_completed.connect(_on_beacon_completed)
 	_zone.supply_crate_looted_by_peer.connect(_on_supply_crate_looted_by_peer)
+
+	for wb in _zone.get_wall_buys():
+		if wb != null and is_instance_valid(wb):
+			wb.weapon_purchased.connect(_on_wall_buy_purchased)
 
 	var mbox: MysteryBox = _zone.get_mystery_box()
 	if mbox != null:
@@ -480,6 +490,8 @@ func _build_procedural_combat_zone(seed_override: int = -1, custom_bus_call_time
 	_bus_extraction.extraction_missed.connect(_on_extraction_missed)
 
 	_director.setup(_zone.get_spawn_anchors(), _enemy_container, _player, active_zone_seed)
+	if _powerup_manager != null:
+		_powerup_manager.reset_for_run(active_zone_seed)
 	_revive_system.reset_for_run()
 
 	total_kills = 0
@@ -525,8 +537,8 @@ func _finalize_enter_combat() -> void:
 	_set_pause_mode_safe(false)
 	_director.start_run()
 	_hud.show_banner(
-		"%s — SURVIVE TO EVAC OR ACTIVATE BEACON" % active_district_name,
-		3.2,
+		"%s — WAVE 1 INCOMING — BUY WALL WEAPONS TO REFILL AMMO" % active_district_name,
+		3.4,
 		Color(0.98, 0.84, 0.34)
 	)
 
@@ -568,6 +580,10 @@ func _build_scene_hierarchy() -> void:
 	_director.name = "Director"
 	_gameplay_world.add_child(_director)
 
+	_powerup_manager = PowerUpManager.new()
+	_powerup_manager.name = "PowerUpManager"
+	_gameplay_world.add_child(_powerup_manager)
+
 	_revive_system = ReviveSystem.new()
 	_revive_system.name = "ReviveSystem"
 	_revive_system.setup(_player_spawner)
@@ -595,7 +611,14 @@ func _wire_signals() -> void:
 	_player_spawner.player_spawned.connect(_on_any_player_spawned)
 
 	_director.zombie_killed.connect(_on_zombie_killed)
-	_director.scavenge_ammo_triggered.connect(_on_scavenge_ammo_triggered)
+	_director.wave_intermission_started.connect(_on_wave_intermission_started)
+	_director.wave_started.connect(_on_wave_started)
+	_director.wave_cleared.connect(_on_wave_cleared)
+
+	_powerup_manager.max_ammo_triggered.connect(_on_powerup_max_ammo)
+	_powerup_manager.insta_kill_changed.connect(_on_powerup_insta_kill_changed)
+	_powerup_manager.nuke_triggered.connect(_on_powerup_nuke)
+	_powerup_manager.powerup_collected.connect(_on_powerup_collected)
 
 	_revive_system.player_downed_announced.connect(_on_revive_player_downed_announced)
 	_revive_system.player_revived.connect(_on_revive_player_revived)
@@ -1200,13 +1223,7 @@ func _handle_combat_interaction() -> void:
 		var wb: Object = _active_interaction.get("target")
 		if wb != null and is_instance_valid(wb) and wb.has_method("interact"):
 			var res: Dictionary = wb.call("interact", _player)
-			if bool(res.get("success", false)) and String(res.get("mode", "")) != "pending_rpc":
-				var wname: String = String(res.get("weapon_name", "WEAPON")).to_upper()
-				if String(res.get("mode", "")) == "ammo":
-					_hud.show_banner("%s AMMO REFILLED!" % wname, 1.8, Color(0.36, 0.96, 0.58))
-				else:
-					_hud.show_banner("EQUIPPED %s!" % wname, 2.0, Color(1.0, 0.88, 0.36))
-			elif String(res.get("reason", "")) == "AMMO_FULL":
+			if String(res.get("reason", "")) == "AMMO_FULL":
 				_hud.show_banner("%s AMMO ALREADY FULL" % String(res.get("weapon_name", "WEAPON")).to_upper(), 1.5, Color(0.84, 0.86, 0.92))
 	elif itype == "mystery_box":
 		var mbox: Object = _active_interaction.get("target")
@@ -1225,6 +1242,16 @@ func _handle_combat_interaction() -> void:
 				_hud.show_banner("PACK-A-PUNCH EQUIPPED: %s!" % wname, 2.6, Color(1.0, 0.44, 0.96))
 
 
+func _on_wall_buy_purchased(weapon_id: StringName, _cost: int, is_ammo_refill: bool) -> void:
+	if _hud == null:
+		return
+	var wname: String = WeaponCatalog.get_weapon_name(weapon_id).to_upper()
+	if is_ammo_refill:
+		_hud.show_banner("%s AMMO REFILLED!" % wname, 1.8, Color(0.36, 0.96, 0.58))
+	else:
+		_hud.show_banner("EQUIPPED %s!" % wname, 2.0, Color(1.0, 0.88, 0.36))
+
+
 func _on_supply_crate_looted_by_peer(_index: int, looter_peer_id: int) -> void:
 	if NetworkManager != null and looter_peer_id == NetworkManager.get_local_peer_id():
 		_grant_local_supply_crate_reward()
@@ -1233,11 +1260,11 @@ func _on_supply_crate_looted_by_peer(_index: int, looter_peer_id: int) -> void:
 func _grant_local_supply_crate_reward() -> void:
 	if _player == null:
 		return
-	var ammo_bonus: int = CRATE_REVOLVER_AMMO if (_bound_weapon != null and _bound_weapon.weapon_id == &"heavy_revolver") else CRATE_PISTOL_AMMO
-	_player.refill_weapon_reserve(ammo_bonus)
 	_player.heal_health(CRATE_HEAL_AMOUNT)
 	_player.add_grenades(1)
-	_hud.show_banner("SUPPLY CRATE LOOTED: +%d AMMO  |  +%d HP" % [ammo_bonus, int(CRATE_HEAL_AMOUNT)], 2.2, Color(0.38, 0.96, 0.58))
+	backpack_scraps += CRATE_SCRAPS_BONUS
+	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+	_hud.show_banner("SUPPLY CRATE LOOTED: +%d HP  |  +%d SCRAPS" % [int(CRATE_HEAL_AMOUNT), CRATE_SCRAPS_BONUS], 2.2, Color(0.38, 0.96, 0.58))
 
 
 func _update_survival_rewards() -> void:
@@ -1286,12 +1313,16 @@ func _update_combat_hud_telemetry_and_waypoints() -> void:
 		_:
 			obj_text = "EXTRACTION COMPLETE"
 
-	_hud.update_zone_telemetry(
+	_hud.update_wave_telemetry(
+		_director.current_wave,
+		int(_director.wave_phase),
+		_director.next_wave_number,
+		_director.get_wave_zombies_remaining(),
+		_director.wave_total_zombies,
+		_director.intermission_remaining,
+		_director.intermission_duration,
 		obj_text,
-		obj_color,
-		_director.threat_ratio,
-		_director.threat_label,
-		_director.get_active_zombie_count()
+		obj_color
 	)
 
 	var cam: Camera3D = _player.get_camera()
@@ -1478,21 +1509,89 @@ func _on_party_wiped() -> void:
 		_hud.show_banner("TOTAL PARTY WIPE — RETURNING SQUAD TO SAFE HUB...", PARTY_WIPE_RETURN_DELAY, Color(1.0, 0.28, 0.22))
 
 
-func _on_zombie_killed(was_headshot: bool, _world_pos: Vector3, _killer_peer_id: int = 1) -> void:
+func _on_zombie_killed(was_headshot: bool, world_pos: Vector3, _killer_peer_id: int = 1, allow_powerup_drop: bool = true) -> void:
 	total_kills += 1
 	backpack_scraps += MetaProgression.SCRAPS_PER_KILL
 	if was_headshot:
 		total_headshots += 1
 		backpack_scraps += MetaProgression.SCRAPS_PER_HEADSHOT_BONUS
 	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+	if allow_powerup_drop and _powerup_manager != null and state == GameState.COMBAT:
+		_powerup_manager.try_spawn_drop_at(world_pos)
 
 
-func _on_scavenge_ammo_triggered(_kills_milestone: int) -> void:
-	if _player == null:
+func _on_wave_intermission_started(next_wave: int, duration: float) -> void:
+	if _hud == null or state != GameState.COMBAT:
 		return
-	var amt: int = SCAVENGE_REVOLVER_AMMO if (_bound_weapon != null and _bound_weapon.weapon_id == &"heavy_revolver") else SCAVENGE_PISTOL_AMMO
-	_player.refill_weapon_reserve(amt)
-	AudioManager.play_ammo_pickup()
+	if next_wave == 1:
+		_hud.show_banner("WAVE 1 INCOMING IN %ds — BUY WALL WEAPONS!" % int(ceil(duration)), 2.8, Color(0.38, 0.94, 0.84))
+
+
+func _on_wave_started(wave_number: int, total_zombies: int) -> void:
+	if _powerup_manager != null:
+		_powerup_manager.on_wave_started(wave_number)
+	if _hud != null and state == GameState.COMBAT:
+		_hud.show_banner("WAVE %d  —  %d ZOMBIES" % [wave_number, total_zombies], 2.8, Color(1.0, 0.34, 0.24))
+
+
+func _on_wave_cleared(wave_number: int) -> void:
+	backpack_scraps += MetaProgression.SCRAPS_PER_WAVE_CLEARED
+	if _hud != null:
+		_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+		if state == GameState.COMBAT:
+			_hud.show_banner(
+				"WAVE %d CLEARED! (+%d SCRAPS) — REFILL AMMO AT WALL BUYS" % [wave_number, MetaProgression.SCRAPS_PER_WAVE_CLEARED],
+				3.4,
+				Color(0.38, 0.96, 0.64)
+			)
+
+
+func _on_powerup_max_ammo(_collector_peer_id: int) -> void:
+	if _player != null and is_instance_valid(_player) and not _player.is_dead:
+		_player.refill_all_weapons(true)
+	if _hud != null and state == GameState.COMBAT:
+		_hud.show_banner(
+			"MAX AMMO! — ALL WEAPONS REFILLED",
+			2.8,
+			PowerUpDrop.get_accent_color(PowerUpDrop.PowerUpType.MAX_AMMO)
+		)
+
+
+func _on_powerup_insta_kill_changed(active: bool, seconds_remaining: float, max_duration: float) -> void:
+	if _hud != null:
+		_hud.update_insta_kill_hud(active, seconds_remaining, max_duration)
+
+
+func _on_powerup_collected(drop_type: int, _collector_peer_id: int) -> void:
+	if _hud == null or state != GameState.COMBAT:
+		return
+	if drop_type == PowerUpDrop.PowerUpType.INSTA_KILL:
+		_hud.show_banner(
+			"INSTA-KILL! — 1-HIT KILLS FOR %d SECONDS" % int(PowerUpManager.INSTA_KILL_DURATION),
+			2.8,
+			PowerUpDrop.get_accent_color(PowerUpDrop.PowerUpType.INSTA_KILL)
+		)
+
+
+func _on_powerup_nuke(_collector_peer_id: int) -> void:
+	if _hud != null:
+		_hud.flash_nuke()
+	var is_host: bool = (NetworkManager == null or not NetworkManager.is_multiplayer_active() or NetworkManager.is_host())
+	if is_host:
+		if _director != null:
+			_director.nuke_all_spawned_zombies()
+		if NetworkManager != null and NetworkManager.is_multiplayer_active():
+			for p in _player_spawner.get_all_players():
+				if p != null and is_instance_valid(p) and not p.is_dead:
+					EconomyManager.add_points_for_peer(p.peer_id, PowerUpManager.NUKE_BONUS_POINTS, "NUKE")
+		else:
+			EconomyManager.add_points(PowerUpManager.NUKE_BONUS_POINTS, "NUKE")
+	if _hud != null and state == GameState.COMBAT:
+		_hud.show_banner(
+			"NUKE! — ALL SPAWNED ZOMBIES WIPED (+%d PTS)" % PowerUpManager.NUKE_BONUS_POINTS,
+			3.0,
+			PowerUpDrop.get_accent_color(PowerUpDrop.PowerUpType.NUKE)
+		)
 
 
 func _on_beacon_activated() -> void:
@@ -1509,9 +1608,6 @@ func _on_beacon_progress_changed(progress: float, _seconds_left: float) -> void:
 func _on_beacon_completed() -> void:
 	backpack_scraps += MetaProgression.SCRAPS_PER_BEACON_CLEAR
 	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
-	if _player != null:
-		var ammo_bonus: int = CRATE_REVOLVER_AMMO if (_bound_weapon != null and _bound_weapon.weapon_id == &"heavy_revolver") else CRATE_PISTOL_AMMO
-		_player.refill_weapon_reserve(ammo_bonus)
 	_hud.show_banner("BEACON UPLINK COMPLETE (+%d SCRAPS) — EVAC BUS DISPATCHED!" % MetaProgression.SCRAPS_PER_BEACON_CLEAR, 3.2, Color(0.32, 0.98, 0.56))
 	if _bus_extraction != null and is_instance_valid(_bus_extraction):
 		_bus_extraction.call_bus("BEACON")
@@ -1559,13 +1655,15 @@ func _on_player_died() -> void:
 func _finish_run(extracted: bool, reason: String, multiplier: float) -> void:
 	state = GameState.GAME_OVER
 	var survival_sec: float = _director.elapsed_time if _director != null else 0.0
-	var tier: int = _director.threat_tier if _director != null else 1
+	var wave_reached: int = maxi(_director.current_wave, 1) if _director != null else 1
 	if _director != null:
 		_director.set_zone_state(Director.ZoneState.EXTRACTED if extracted else Director.ZoneState.IDLE)
 		_director.stop_run()
+	if _powerup_manager != null:
+		_powerup_manager.clear_all()
 
 	if NetworkManager != null and NetworkManager.is_dedicated_server_host():
-		print("[SERVER] Run ended (%s | extracted=%s | kills=%d | time=%.1fs) — returning squad to Safe Hub in %.1fs" % [reason, str(extracted), total_kills, survival_sec, PARTY_WIPE_RETURN_DELAY])
+		print("[SERVER] Run ended (%s | extracted=%s | wave=%d | kills=%d | time=%.1fs) — returning squad to Safe Hub in %.1fs" % [reason, str(extracted), wave_reached, total_kills, survival_sec, PARTY_WIPE_RETURN_DELAY])
 		_wipe_auto_return_timer = PARTY_WIPE_RETURN_DELAY
 		return
 
@@ -1574,7 +1672,7 @@ func _finish_run(extracted: bool, reason: String, multiplier: float) -> void:
 		backpack_scraps,
 		total_kills,
 		total_headshots,
-		tier,
+		wave_reached,
 		multiplier if extracted else 0.0
 	)
 
@@ -1585,6 +1683,7 @@ func _finish_run(extracted: bool, reason: String, multiplier: float) -> void:
 		"reason": reason,
 		"district_name": active_district_name,
 		"zone_seed": active_zone_seed,
+		"wave_reached": wave_reached,
 		"survival_seconds": survival_sec,
 		"kills": total_kills,
 		"headshots": total_headshots,

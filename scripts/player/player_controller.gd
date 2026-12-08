@@ -529,6 +529,15 @@ func refill_weapon_by_id(target_weapon_id: StringName) -> bool:
 	return w.refill_full_ammo()
 
 
+func refill_all_weapons(include_grenades: bool = true) -> void:
+	for w in _weapons:
+		if w != null and is_instance_valid(w):
+			w.refill_full_ammo()
+	if include_grenades and max_grenades > 0:
+		current_grenades = max_grenades
+		grenades_changed.emit(current_grenades, max_grenades)
+
+
 func take_equipped_weapon_for_upgrade() -> WeaponBase:
 	if _current_weapon == null or not is_instance_valid(_current_weapon):
 		return null
