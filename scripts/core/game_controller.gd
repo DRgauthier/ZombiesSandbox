@@ -1,39 +1,56 @@
 class_name GameController
 extends Node3D
 
-## Root Milestone 2 game state controller (attached to scenes/main.tscn).
-## Orchestrates the HubWorld safe zone, SkullMerchant upgrade shop, SaveDataUI modal,
-## ExtractionBus run launcher, Milestone 1 TestArena combat runs, PlayerController,
-## WaveManager, and GameHUD.
+## Root Milestone 3 game state controller (attached to scenes/main.tscn).
+## Orchestrates the Safe Hub (HubWorld, SkullMerchant, Fortified ExtractionBus),
+## Hub-to-Zone Deployment Transition, Procedural Modular District (ZoneGenerator),
+## Dynamic Threat Spawner (Director), Fortified Transit Bus Extraction (BusExtraction),
+## PlayerController, SaveDataUI, and GameHUD.
 
 enum GameState {
 	HUB,
 	MERCHANT_UI,
+	DEPLOYING,
 	COMBAT,
 	PAUSED,
 	SAVE_UI,
 	GAME_OVER,
 }
 
-const WAVE_CLEAR_PISTOL_AMMO_BONUS: int = 24
-const WAVE_CLEAR_REVOLVER_AMMO_BONUS: int = 12
+const SCAVENGE_PISTOL_AMMO: int = 16
+const SCAVENGE_REVOLVER_AMMO: int = 8
+const CRATE_PISTOL_AMMO: int = 36
+const CRATE_REVOLVER_AMMO: int = 18
+const CRATE_HEAL_AMOUNT: float = 30.0
 
 var state: GameState = GameState.HUB
 var total_kills: int = 0
 var total_headshots: int = 0
-var waves_cleared: int = 0
+var backpack_scraps: int = 0
+var active_zone_seed: int = 0
+var active_district_name: String = ""
 
 var _active_world_mode: GameState = GameState.HUB
 var _active_interaction: Dictionary = {}
+var _survival_minutes_awarded: int = 0
+var _beacon_progress: float = 0.0
+
+# Deployment transition state machine
+var _deploy_timer: float = 0.0
+var _deploy_world_built: bool = false
+var _deploy_seed_override: int = -1
+var _deploy_loadout_cache: Dictionary = {}
+var _deploy_loadout_summary: String = ""
 
 var _gameplay_world: Node3D
 var _world_container: Node3D
 var _enemy_container: Node3D
 var _projectile_container: Node3D
 var _hub_world: HubWorld
-var _arena: TestArena
+var _zone: ZoneGenerator
+var _bus_extraction: BusExtraction
+var _director: Director
 var _player: PlayerController
-var _wave_manager: WaveManager
 var _hud: GameHUD
 var _merchant_ui: MerchantUI
 var _save_data_ui: SaveDataUI
@@ -41,7 +58,7 @@ var _bound_weapon: WeaponBase
 
 
 func _ready() -> void:
-	# Root stays ALWAYS so ui_cancel & modals work cleanly while GameplayWorld pauses.
+	# Root stays ALWAYS so ui_cancel, transitions, & modals work cleanly while GameplayWorld pauses.
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	InputHelper.ensure_input_actions()
 
@@ -71,6 +88,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			if target != null and is_instance_valid(target) and target.has_method("interact"):
 				target.call("interact")
 				get_viewport().set_input_as_handled()
+	elif state == GameState.COMBAT and event.is_action_pressed(&"interact"):
+		if not _active_interaction.is_empty():
+			_handle_combat_interaction()
+			get_viewport().set_input_as_handled()
 	elif state == GameState.MERCHANT_UI and event.is_action_pressed(&"interact"):
 		_merchant_ui.close()
 		get_viewport().set_input_as_handled()
@@ -85,18 +106,30 @@ func _unhandled_input(event: InputEvent) -> void:
 			InputHelper.capture_mouse()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if state == GameState.DEPLOYING:
+		_process_deploy_transition(delta)
+		return
+
 	if state == GameState.COMBAT and _player != null and _hud != null:
 		var reloading: bool = _bound_weapon != null and _bound_weapon.is_reloading
 		_hud.update_crosshair(_player.get_crosshair_spread(), reloading)
+
+		if _zone != null and is_instance_valid(_zone):
+			_active_interaction = _zone.update_objectives(delta, _player.global_position)
+			_hud.set_interaction_prompt(String(_active_interaction.get("prompt", "")))
+
+		_update_survival_rewards()
+		_update_combat_hud_telemetry_and_waypoints()
+
 	elif state == GameState.HUB and _hub_world != null and _player != null and _hud != null:
 		_active_interaction = _hub_world.update_player_proximity(_player.global_position)
 		_hud.set_interaction_prompt(String(_active_interaction.get("prompt", "")))
 
 
 func enter_hub() -> void:
-	_wave_manager.stop_run()
-	_wave_manager.clear_all_enemies()
+	_director.stop_run()
+	_director.clear_all_enemies()
 	_clear_projectiles()
 	_clear_active_world()
 
@@ -109,7 +142,7 @@ func enter_hub() -> void:
 		merchant.interacted.connect(_open_merchant_ui)
 	var bus: ExtractionBus = _hub_world.get_extraction_bus()
 	if bus != null:
-		bus.board_requested.connect(start_combat_run)
+		bus.board_requested.connect(func() -> void: begin_zone_deployment(-1))
 
 	_active_interaction = {}
 	state = GameState.HUB
@@ -117,9 +150,10 @@ func enter_hub() -> void:
 
 	_merchant_ui.visible = false
 	_save_data_ui.visible = false
+	_hud.hide_deploy_transition()
 	_hud.set_modal_active(false)
 	_hud.set_pause_visible(false)
-	_hud.set_game_over_visible(false)
+	_hud.set_run_debrief_visible(false)
 	_hud.set_mode(GameHUD.HUDMode.HUB)
 	_hud.refresh_hub_profile()
 
@@ -128,46 +162,57 @@ func enter_hub() -> void:
 	_hud.show_banner("EXTRACTION DEPOT — SAFE ZONE", 2.2, Color(0.42, 0.92, 0.72))
 
 
-func start_combat_run() -> void:
-	_wave_manager.stop_run()
-	_wave_manager.clear_all_enemies()
-	_clear_projectiles()
-	_clear_active_world()
+## Initiates the Hub-to-Zone deployment fade transition, packaging active meta-loadout
+## and generating a fresh (or deterministic) modular combat district.
+func begin_zone_deployment(seed_override: int = -1) -> void:
+	if state == GameState.DEPLOYING:
+		return
 
-	_arena = TestArena.new()
-	_arena.name = "TestArena"
-	_world_container.add_child(_arena)
-
-	_wave_manager.setup(_arena.get_spawn_points(), _enemy_container, _player)
-
-	total_kills = 0
-	total_headshots = 0
-	waves_cleared = 0
+	_deploy_seed_override = seed_override
+	_deploy_loadout_cache = MetaProgression.get_effective_loadout()
+	_deploy_loadout_summary = _format_loadout_summary(_deploy_loadout_cache)
+	_deploy_timer = 0.0
+	_deploy_world_built = false
 	_active_interaction = {}
 
-	state = GameState.COMBAT
-	_active_world_mode = GameState.COMBAT
-
+	state = GameState.DEPLOYING
 	_merchant_ui.visible = false
 	_save_data_ui.visible = false
-	_hud.set_modal_active(false)
 	_hud.set_pause_visible(false)
-	_hud.set_game_over_visible(false)
-	_hud.set_mode(GameHUD.HUDMode.COMBAT)
+	_hud.set_run_debrief_visible(false)
+	_hud.set_interaction_prompt("")
+	InputHelper.set_tree_paused(get_tree(), true)
 
-	InputHelper.set_tree_paused(get_tree(), false)
-	var loadout: Dictionary = MetaProgression.get_effective_loadout()
-	_player.reset_for_new_run(_arena.get_player_spawn_transform(), loadout)
-	_hud.update_wave_stats(1, 0, 0, 0)
-	_wave_manager.start_run()
+	_hud.show_deploy_transition(
+		"LOCKING QUARANTINE SECTOR",
+		seed_override if seed_override >= 0 else 0,
+		_deploy_loadout_summary,
+		"TRANSIT BUS DEPARTING DEPOT — ENGINE ENGAGED...",
+		0.05
+	)
+
+
+## Directly builds and launches a procedural zone run (used by transition completion & headless tests).
+func start_combat_run(seed_override: int = -1, custom_bus_call_time: float = -1.0) -> void:
+	_deploy_loadout_cache = MetaProgression.get_effective_loadout()
+	_build_procedural_combat_zone(seed_override, custom_bus_call_time)
+	_finalize_enter_combat()
 
 
 func get_hub_world() -> HubWorld:
 	return _hub_world
 
 
-func get_arena() -> TestArena:
-	return _arena
+func get_zone() -> ZoneGenerator:
+	return _zone
+
+
+func get_director() -> Director:
+	return _director
+
+
+func get_bus_extraction() -> BusExtraction:
+	return _bus_extraction
 
 
 func get_player() -> PlayerController:
@@ -184,6 +229,109 @@ func get_merchant_ui() -> MerchantUI:
 
 func get_save_data_ui() -> SaveDataUI:
 	return _save_data_ui
+
+
+func _process_deploy_transition(delta: float) -> void:
+	_deploy_timer += delta
+
+	# Phase 1 (0.00s - 0.42s): Fade out from Safe Hub to black
+	if _deploy_timer < 0.42:
+		var a: float = clampf(_deploy_timer / 0.42, 0.0, 1.0)
+		_hud.update_deploy_transition_alpha(a, "TRANSIT BUS DEPARTING DEPOT — ENGINE ENGAGED...")
+		return
+
+	# Phase 2 (at 0.42s): Build procedural district & bake navmesh under full dark screen
+	if not _deploy_world_built:
+		_deploy_world_built = true
+		_build_procedural_combat_zone(_deploy_seed_override)
+		_hud.show_deploy_transition(
+			active_district_name,
+			active_zone_seed,
+			_deploy_loadout_summary,
+			"SECTOR GENERATED — DROP IN IMMINENT",
+			1.0
+		)
+		return
+
+	# Phase 3 (0.42s - 1.05s): Display sector seed & packaged loadout briefly
+	if _deploy_timer < 1.05:
+		_hud.update_deploy_transition_alpha(1.0, "NAV-MESH ONLINE — SECURING DROP POINT...")
+		return
+
+	# Phase 4 (1.05s - 1.50s): Fade cleanly into active combat zone
+	if _deploy_timer < 1.50:
+		var fade_out: float = 1.0 - clampf((_deploy_timer - 1.05) / 0.45, 0.0, 1.0)
+		_hud.update_deploy_transition_alpha(fade_out, "DROPPING INTO QUARANTINE ZONE")
+		return
+
+	_finalize_enter_combat()
+
+
+func _build_procedural_combat_zone(seed_override: int = -1, custom_bus_call_time: float = -1.0) -> void:
+	_director.stop_run()
+	_director.clear_all_enemies()
+	_clear_projectiles()
+	_clear_active_world()
+
+	_zone = ZoneGenerator.new()
+	_zone.name = "ProceduralZone"
+	_world_container.add_child(_zone)
+	active_zone_seed = _zone.generate_zone(seed_override)
+	active_district_name = _zone.district_name
+
+	_zone.beacon_activated.connect(_on_beacon_activated)
+	_zone.beacon_progress_changed.connect(_on_beacon_progress_changed)
+	_zone.beacon_completed.connect(_on_beacon_completed)
+
+	_bus_extraction = BusExtraction.new()
+	_bus_extraction.name = "BusExtraction"
+	_world_container.add_child(_bus_extraction)
+	var route: Dictionary = _zone.get_bus_route()
+	_bus_extraction.setup_route(
+		route["entry"],
+		route["stop"],
+		route["exit"],
+		_player,
+		custom_bus_call_time
+	)
+	_bus_extraction.bus_called.connect(_on_bus_called)
+	_bus_extraction.bus_arrived.connect(_on_bus_arrived)
+	_bus_extraction.extraction_hold_updated.connect(_on_extraction_hold_updated)
+	_bus_extraction.extraction_succeeded.connect(_on_extraction_succeeded)
+	_bus_extraction.extraction_missed.connect(_on_extraction_missed)
+
+	_director.setup(_zone.get_spawn_anchors(), _enemy_container, _player, active_zone_seed)
+
+	total_kills = 0
+	total_headshots = 0
+	backpack_scraps = 0
+	_survival_minutes_awarded = 0
+	_beacon_progress = 0.0
+	_active_interaction = {}
+
+	_player.reset_for_new_run(_zone.get_player_spawn_transform(), _deploy_loadout_cache)
+
+
+func _finalize_enter_combat() -> void:
+	state = GameState.COMBAT
+	_active_world_mode = GameState.COMBAT
+
+	_merchant_ui.visible = false
+	_save_data_ui.visible = false
+	_hud.hide_deploy_transition()
+	_hud.set_modal_active(false)
+	_hud.set_pause_visible(false)
+	_hud.set_run_debrief_visible(false)
+	_hud.set_mode(GameHUD.HUDMode.COMBAT)
+	_hud.update_run_stats(0, 0, 0, active_district_name, active_zone_seed)
+
+	InputHelper.set_tree_paused(get_tree(), false)
+	_director.start_run()
+	_hud.show_banner(
+		"%s — SURVIVE TO EVAC OR ACTIVATE BEACON" % active_district_name,
+		3.2,
+		Color(0.98, 0.84, 0.34)
+	)
 
 
 func _build_scene_hierarchy() -> void:
@@ -209,9 +357,9 @@ func _build_scene_hierarchy() -> void:
 	_player.set_projectile_container(_projectile_container)
 	_gameplay_world.add_child(_player)
 
-	_wave_manager = WaveManager.new()
-	_wave_manager.name = "WaveManager"
-	_gameplay_world.add_child(_wave_manager)
+	_director = Director.new()
+	_director.name = "Director"
+	_gameplay_world.add_child(_director)
 
 	_hud = GameHUD.new()
 	_hud.name = "GameHUD"
@@ -234,16 +382,14 @@ func _wire_signals() -> void:
 	_player.grenades_changed.connect(_on_player_grenades_changed)
 	_player.grenade_hit_confirmed.connect(_on_grenade_hit_confirmed)
 
-	_wave_manager.wave_intermission_started.connect(_on_wave_intermission_started)
-	_wave_manager.wave_started.connect(_on_wave_started)
-	_wave_manager.wave_cleared.connect(_on_wave_cleared)
-	_wave_manager.enemies_remaining_changed.connect(_on_enemies_remaining_changed)
-	_wave_manager.zombie_killed.connect(_on_zombie_killed)
+	_director.zombie_killed.connect(_on_zombie_killed)
+	_director.scavenge_ammo_triggered.connect(_on_scavenge_ammo_triggered)
 
 	_hud.resume_requested.connect(func() -> void: _set_paused(false))
 	_hud.save_data_requested.connect(_open_save_data_ui)
 	_hud.return_to_hub_requested.connect(enter_hub)
 	_hud.debug_add_scraps_requested.connect(_on_debug_add_scraps)
+	_hud.debug_summon_bus_requested.connect(_on_debug_summon_bus)
 	_hud.quit_requested.connect(_on_quit_requested)
 
 	_merchant_ui.closed.connect(_on_merchant_closed)
@@ -256,9 +402,12 @@ func _clear_active_world() -> void:
 	if _hub_world != null and is_instance_valid(_hub_world):
 		_hub_world.queue_free()
 		_hub_world = null
-	if _arena != null and is_instance_valid(_arena):
-		_arena.queue_free()
-		_arena = null
+	if _zone != null and is_instance_valid(_zone):
+		_zone.queue_free()
+		_zone = null
+	if _bus_extraction != null and is_instance_valid(_bus_extraction):
+		_bus_extraction.queue_free()
+		_bus_extraction = null
 	for child in _world_container.get_children():
 		child.queue_free()
 
@@ -271,7 +420,7 @@ func _clear_projectiles() -> void:
 
 
 func _set_paused(paused: bool) -> void:
-	if state == GameState.GAME_OVER or state == GameState.MERCHANT_UI or state == GameState.SAVE_UI:
+	if state == GameState.GAME_OVER or state == GameState.MERCHANT_UI or state == GameState.SAVE_UI or state == GameState.DEPLOYING:
 		return
 	state = GameState.PAUSED if paused else _active_world_mode
 	InputHelper.set_tree_paused(get_tree(), paused)
@@ -319,6 +468,103 @@ func _on_debug_add_scraps() -> void:
 	AudioManager.play_purchase_confirm()
 	_hud.refresh_hub_profile()
 	_hud.show_banner("[DEBUG] +500 SKULL SCRAPS ADDED", 2.0, Color(1.0, 0.84, 0.32))
+
+
+func _on_debug_summon_bus() -> void:
+	if state == GameState.PAUSED and _active_world_mode == GameState.COMBAT:
+		_set_paused(false)
+	if _bus_extraction != null and is_instance_valid(_bus_extraction):
+		if _bus_extraction.call_bus("DEBUG"):
+			_hud.show_banner("[DEBUG] EXTRACTION BUS SUMMONED!", 2.4, Color(0.36, 0.96, 0.56))
+
+
+func _handle_combat_interaction() -> void:
+	if _zone == null or not is_instance_valid(_zone):
+		return
+	var itype: String = String(_active_interaction.get("type", ""))
+	if itype == "beacon":
+		_zone.activate_beacon()
+	elif itype == "supply_crate":
+		var idx: int = int(_active_interaction.get("index", -1))
+		if _zone.loot_supply_crate(idx):
+			var ammo_bonus: int = CRATE_REVOLVER_AMMO if (_bound_weapon != null and _bound_weapon.weapon_id == &"heavy_revolver") else CRATE_PISTOL_AMMO
+			_player.refill_weapon_reserve(ammo_bonus)
+			_player.heal_health(CRATE_HEAL_AMOUNT)
+			_player.add_grenades(1)
+			_hud.show_banner("SUPPLY CRATE LOOTED: +%d AMMO  |  +%d HP" % [ammo_bonus, int(CRATE_HEAL_AMOUNT)], 2.2, Color(0.38, 0.96, 0.58))
+
+
+func _update_survival_rewards() -> void:
+	if _director == null:
+		return
+	var full_minutes: int = int(floor(_director.elapsed_time / 60.0))
+	if full_minutes > _survival_minutes_awarded:
+		var delta_mins: int = full_minutes - _survival_minutes_awarded
+		_survival_minutes_awarded = full_minutes
+		var bonus: int = delta_mins * MetaProgression.SCRAPS_PER_SURVIVAL_MINUTE
+		backpack_scraps += bonus
+		_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+		_hud.show_banner("SURVIVED %d MIN — +%d BACKPACK SCRAPS" % [full_minutes, bonus], 2.0, Color(1.0, 0.84, 0.32))
+
+
+func _update_combat_hud_telemetry_and_waypoints() -> void:
+	if _bus_extraction == null or _director == null or _zone == null:
+		return
+
+	var obj_text: String = ""
+	var obj_color := Color(0.98, 0.84, 0.34)
+
+	match _bus_extraction.state:
+		BusExtraction.BusState.STANDBY:
+			if _zone.get_beacon_state() == ZoneGenerator.BeaconState.CHARGING:
+				obj_text = "BEACON UPLINK: %d%%" % int(round(_beacon_progress * 100.0))
+				obj_color = Color(0.32, 0.92, 1.0)
+			else:
+				var rem: float = _bus_extraction.get_time_until_scheduled_call()
+				var mm: int = int(floor(rem / 60.0))
+				var ss: int = int(floor(fmod(rem, 60.0)))
+				obj_text = "EVAC BUS IN %02d:%02d" % [mm, ss]
+		BusExtraction.BusState.INBOUND:
+			obj_text = "EVAC BUS INBOUND — MOVE TO ROAD"
+			obj_color = Color(0.42, 0.98, 0.62)
+		BusExtraction.BusState.BOARDING:
+			var sec_left: int = int(ceil(_bus_extraction.evac_time_remaining))
+			obj_text = "BOARD EVAC BUS — %02ds LEFT!" % sec_left
+			obj_color = Color(0.32, 1.0, 0.54) if sec_left > 15 else Color(1.0, 0.34, 0.24)
+		BusExtraction.BusState.DEPARTING_SUCCESS:
+			obj_text = "EXTRACTION LOCKED — DEPARTING!"
+			obj_color = Color(0.32, 1.0, 0.56)
+		BusExtraction.BusState.DEPARTING_MISSED:
+			obj_text = "EVAC BUS DEPARTED!"
+			obj_color = Color(0.98, 0.26, 0.22)
+		_:
+			obj_text = "EXTRACTION COMPLETE"
+
+	_hud.update_zone_telemetry(
+		obj_text,
+		obj_color,
+		_director.threat_ratio,
+		_director.threat_label,
+		_director.get_active_zombie_count()
+	)
+
+	var cam: Camera3D = _player.get_camera()
+	var bus_active: bool = _bus_extraction.is_waypoint_active() and (not _bus_extraction.player_inside_bus)
+	var bus_tag: String = "EVAC BUS" if _bus_extraction.state == BusExtraction.BusState.INBOUND else "BOARD BUS"
+	_hud.update_bus_waypoint(cam, _bus_extraction.get_waypoint_world_position(), bus_active, bus_tag)
+
+	var show_beacon_wp: bool = (_bus_extraction.state == BusExtraction.BusState.STANDBY) and (_zone.get_beacon_state() != ZoneGenerator.BeaconState.COMPLETED)
+	var bcn_tag: String = "DEFEND BEACON" if _zone.get_beacon_state() == ZoneGenerator.BeaconState.CHARGING else "EVAC BEACON"
+	_hud.update_beacon_waypoint(cam, _zone.get_beacon_position() + Vector3(0.0, 4.5, 0.0), show_beacon_wp, bcn_tag)
+
+
+func _format_loadout_summary(loadout: Dictionary) -> String:
+	var weapon_id: String = String(loadout.get("weapon_id", MetaProgression.WEAPON_STARTER_PISTOL))
+	var wname: String = "VULTURE .44" if weapon_id == MetaProgression.WEAPON_HEAVY_REVOLVER else "KESTREL 9MM"
+	var hp: int = int(loadout.get("max_health", 100.0))
+	var frags: int = int(loadout.get("starting_grenades", 0))
+	var reload_pct: int = int(round(float(loadout.get("reload_speed_bonus", 0.0)) * 100.0))
+	return "%s  |  %d HP  |  %d FRAGS  |  +%d%% RELOAD" % [wname, hp, frags, reload_pct]
 
 
 func _bind_weapon(weapon: WeaponBase) -> void:
@@ -374,65 +620,112 @@ func _on_player_damaged(_amount: float, _source_pos: Vector3) -> void:
 	_hud.flash_damage()
 
 
-func _on_player_died() -> void:
-	state = GameState.GAME_OVER
-	_wave_manager.stop_run()
+func _on_zombie_killed(was_headshot: bool, _world_pos: Vector3) -> void:
+	total_kills += 1
+	backpack_scraps += MetaProgression.SCRAPS_PER_KILL
+	if was_headshot:
+		total_headshots += 1
+		backpack_scraps += MetaProgression.SCRAPS_PER_HEADSHOT_BONUS
+	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
 
-	var wave_reached: int = maxi(_wave_manager.current_wave, 1)
-	var reward: Dictionary = MetaProgression.record_run_completion(
-		wave_reached,
-		waves_cleared,
+
+func _on_scavenge_ammo_triggered(_kills_milestone: int) -> void:
+	var amt: int = SCAVENGE_REVOLVER_AMMO if (_bound_weapon != null and _bound_weapon.weapon_id == &"heavy_revolver") else SCAVENGE_PISTOL_AMMO
+	_player.refill_weapon_reserve(amt)
+	AudioManager.play_ammo_pickup()
+
+
+func _on_beacon_activated() -> void:
+	_beacon_progress = 0.0
+	if _director != null and _zone != null:
+		_director.set_zone_state(Director.ZoneState.BEACON_CHARGE, _zone.get_beacon_position(), true)
+	_hud.show_banner("EXTRACTION BEACON ACTIVATED — HOLD OUT FOR UPLINK!", 3.0, Color(0.32, 0.92, 1.0))
+
+
+func _on_beacon_progress_changed(progress: float, _seconds_left: float) -> void:
+	_beacon_progress = progress
+
+
+func _on_beacon_completed() -> void:
+	backpack_scraps += MetaProgression.SCRAPS_PER_BEACON_CLEAR
+	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+	var ammo_bonus: int = CRATE_REVOLVER_AMMO if (_bound_weapon != null and _bound_weapon.weapon_id == &"heavy_revolver") else CRATE_PISTOL_AMMO
+	_player.refill_weapon_reserve(ammo_bonus)
+	_hud.show_banner("BEACON UPLINK COMPLETE (+%d SCRAPS) — EVAC BUS DISPATCHED!" % MetaProgression.SCRAPS_PER_BEACON_CLEAR, 3.2, Color(0.32, 0.98, 0.56))
+	if _bus_extraction != null and is_instance_valid(_bus_extraction):
+		_bus_extraction.call_bus("BEACON")
+
+
+func _on_bus_called(stop_pos: Vector3, _reason: String) -> void:
+	if _zone != null and is_instance_valid(_zone):
+		_zone.set_artery_gates_open(true)
+	if _director != null:
+		_director.set_zone_state(Director.ZoneState.EXTRACTION_INBOUND, stop_pos, true)
+	_hud.show_banner("EXTRACTION BUS INBOUND — FOLLOW THE WAYPOINT!", 3.5, Color(0.42, 0.98, 0.62))
+
+
+func _on_bus_arrived(evac_duration: float) -> void:
+	if _director != null and _bus_extraction != null:
+		_director.set_zone_state(Director.ZoneState.EXTRACTION_HORDE, _bus_extraction.global_position, true)
+	_hud.show_banner("EVAC BUS PARKED — BOARD WITHIN %d SECONDS!" % int(evac_duration), 3.6, Color(1.0, 0.78, 0.22))
+
+
+func _on_extraction_hold_updated(is_inside: bool, progress: float, seconds_remaining: float) -> void:
+	_hud.update_extraction_hold(is_inside, progress, seconds_remaining)
+
+
+func _on_extraction_succeeded(reward_multiplier: float) -> void:
+	if state == GameState.GAME_OVER:
+		return
+	_finish_run(true, "EXTRACTED", reward_multiplier)
+
+
+func _on_extraction_missed() -> void:
+	if state == GameState.GAME_OVER:
+		return
+	_finish_run(false, "MISSED_BUS", 0.0)
+
+
+func _on_player_died() -> void:
+	if state == GameState.GAME_OVER:
+		return
+	_finish_run(false, "OVERRUN", 0.0)
+
+
+func _finish_run(extracted: bool, reason: String, multiplier: float) -> void:
+	state = GameState.GAME_OVER
+	var survival_sec: float = _director.elapsed_time if _director != null else 0.0
+	var tier: int = _director.threat_tier if _director != null else 1
+	if _director != null:
+		_director.set_zone_state(Director.ZoneState.EXTRACTED if extracted else Director.ZoneState.IDLE)
+		_director.stop_run()
+
+	var reward: Dictionary = MetaProgression.record_extraction_run(
+		extracted,
+		backpack_scraps,
 		total_kills,
-		total_headshots
+		total_headshots,
+		tier,
+		multiplier if extracted else 0.0
 	)
-	var scraps_earned: int = int(reward.get("total", 0))
 
 	InputHelper.set_tree_paused(get_tree(), true)
 	_hud.set_pause_visible(false)
-	_hud.set_game_over_visible(
-		true,
-		wave_reached,
-		waves_cleared,
-		total_kills,
-		total_headshots,
-		scraps_earned,
-		MetaProgression.skull_scraps
-	)
-
-
-func _on_wave_intermission_started(next_wave: int, duration: float) -> void:
-	if next_wave == 1:
-		_hud.show_banner("GET READY — WAVE 1 INCOMING", duration, Color(0.98, 0.82, 0.34))
-	else:
-		var bonus: int = _get_wave_clear_ammo_bonus()
-		_hud.show_banner("WAVE %d CLEARED — WAVE %d IN %ds (+%d AMMO)" % [next_wave - 1, next_wave, int(ceil(duration)), bonus], duration, Color(0.42, 0.92, 0.56))
-
-
-func _on_wave_started(wave_number: int, total_zombies: int) -> void:
-	_hud.update_wave_stats(wave_number, total_zombies, total_kills, total_headshots)
-	_hud.show_banner("WAVE %d" % wave_number, 2.2, Color(0.98, 0.32, 0.24))
-
-
-func _on_wave_cleared(_wave_number: int) -> void:
-	waves_cleared += 1
-	_player.refill_weapon_reserve(_get_wave_clear_ammo_bonus())
-
-
-func _get_wave_clear_ammo_bonus() -> int:
-	if _bound_weapon != null and _bound_weapon.weapon_id == &"heavy_revolver":
-		return WAVE_CLEAR_REVOLVER_AMMO_BONUS
-	return WAVE_CLEAR_PISTOL_AMMO_BONUS
-
-
-func _on_enemies_remaining_changed(remaining: int, _total_in_wave: int) -> void:
-	_hud.update_wave_stats(maxi(_wave_manager.current_wave, 1), remaining, total_kills, total_headshots)
-
-
-func _on_zombie_killed(was_headshot: bool) -> void:
-	total_kills += 1
-	if was_headshot:
-		total_headshots += 1
-	_hud.update_wave_stats(maxi(_wave_manager.current_wave, 1), _wave_manager.get_remaining_enemies(), total_kills, total_headshots)
+	_hud.set_run_debrief_visible(true, {
+		"extracted": extracted,
+		"reason": reason,
+		"district_name": active_district_name,
+		"zone_seed": active_zone_seed,
+		"survival_seconds": survival_sec,
+		"kills": total_kills,
+		"headshots": total_headshots,
+		"base_scraps": int(reward.get("base_scraps", backpack_scraps)),
+		"banked_scraps": int(reward.get("banked_scraps", 0)),
+		"lost_scraps": int(reward.get("lost_scraps", 0)),
+		"multiplier": float(reward.get("multiplier", multiplier)),
+		"total_scraps": MetaProgression.skull_scraps,
+		"saved_to_disk": bool(reward.get("saved_to_disk", false)),
+	})
 
 
 func _on_quit_requested() -> void:

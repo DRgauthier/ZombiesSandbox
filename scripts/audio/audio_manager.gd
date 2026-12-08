@@ -45,6 +45,15 @@ var _buf_bus_depart: PackedVector2Array
 var _buf_grenade_throw: PackedVector2Array
 var _buf_explosion: PackedVector2Array
 
+# Milestone 3 procedural SFX buffers
+var _buf_bus_horn: PackedVector2Array
+var _buf_bus_brakes: PackedVector2Array
+var _buf_beacon_activate: PackedVector2Array
+var _buf_beacon_complete: PackedVector2Array
+var _buf_extraction_tick: PackedVector2Array
+var _buf_extraction_victory: PackedVector2Array
+var _buf_ammo_pickup: PackedVector2Array
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -118,6 +127,39 @@ func play_save_confirm() -> void:
 
 func play_bus_depart() -> void:
 	_trigger_2d(_buf_bus_depart, -3.0)
+
+
+func play_bus_horn(world_pos: Vector3 = Vector3.ZERO, spatial: bool = false) -> void:
+	if spatial:
+		_trigger_3d(_buf_bus_horn, world_pos, 1.0, 95.0)
+	_trigger_2d(_buf_bus_horn, -2.5 if not spatial else -7.5)
+
+
+func play_bus_brakes(world_pos: Vector3 = Vector3.ZERO, spatial: bool = false) -> void:
+	if spatial:
+		_trigger_3d(_buf_bus_brakes, world_pos, -1.5, 48.0)
+	else:
+		_trigger_2d(_buf_bus_brakes, -4.0)
+
+
+func play_beacon_activate() -> void:
+	_trigger_2d(_buf_beacon_activate, -3.0)
+
+
+func play_beacon_complete() -> void:
+	_trigger_2d(_buf_beacon_complete, -2.5)
+
+
+func play_extraction_tick() -> void:
+	_trigger_2d(_buf_extraction_tick, -4.5)
+
+
+func play_extraction_victory() -> void:
+	_trigger_2d(_buf_extraction_victory, -2.5)
+
+
+func play_ammo_pickup() -> void:
+	_trigger_2d(_buf_ammo_pickup, -3.5)
 
 
 func play_grenade_throw() -> void:
@@ -275,6 +317,15 @@ func _presynthesize_sfx() -> void:
 	_buf_bus_depart = _synth_bus_depart()
 	_buf_grenade_throw = _synth_grenade_throw()
 	_buf_explosion = _synth_explosion()
+
+	# Milestone 3 SFX
+	_buf_bus_horn = _synth_bus_horn()
+	_buf_bus_brakes = _synth_bus_brakes()
+	_buf_beacon_activate = _synth_beacon_activate()
+	_buf_beacon_complete = _synth_beacon_complete()
+	_buf_extraction_tick = _synth_extraction_tick()
+	_buf_extraction_victory = _synth_extraction_victory()
+	_buf_ammo_pickup = _synth_ammo_pickup()
 
 
 func _synth_gunshot(pitch_scale: float) -> PackedVector2Array:
@@ -706,4 +757,169 @@ func _synth_explosion() -> PackedVector2Array:
 		var s: float = tanh((sub + crack + roar) * 1.45) * 0.94
 		out[i] = Vector2(s, s)
 	return out
+
+
+func _synth_bus_horn() -> PackedVector2Array:
+	# Powerful twin-blast transit air horn (F#3 + A#3 brass overtones) announcing bus arrival
+	var duration: float = 1.45
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var env: float = 0.0
+		# Blast 1 (0.00s - 0.42s) + Blast 2 (0.56s - 1.38s)
+		if t < 0.42:
+			env = minf(t / 0.025, 1.0) * minf((0.42 - t) / 0.06, 1.0)
+		elif t >= 0.56 and t < 1.38:
+			var bt: float = t - 0.56
+			env = minf(bt / 0.03, 1.0) * minf((0.82 - bt) / 0.14, 1.0)
+
+		var vib: float = 1.0 + sin(TAU * 5.2 * t) * 0.004
+		var f1: float = 185.0 * vib
+		var f2: float = 233.08 * vib
+		var h1: float = sin(TAU * f1 * t) * 0.42 + sin(TAU * f1 * 2.0 * t) * 0.22 + sin(TAU * f1 * 3.0 * t) * 0.10
+		var h2: float = sin(TAU * f2 * t) * 0.38 + sin(TAU * f2 * 2.0 * t) * 0.18 + sin(TAU * f2 * 3.0 * t) * 0.08
+		var s: float = tanh((h1 + h2) * 1.45) * maxf(env, 0.0) * 0.78
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_bus_brakes() -> PackedVector2Array:
+	# Pneumatic air-brake release hiss + hydraulic bus door latch clunk
+	var duration: float = 0.85
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+
+	var hp_prev_in: float = 0.0
+	var hp_prev_out: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		var hp: float = 0.82 * (hp_prev_out + white - hp_prev_in)
+		hp_prev_in = white
+		hp_prev_out = hp
+		lp = lerpf(lp, white, 0.18)
+
+		# Air hiss (0.00s - 0.55s)
+		var hiss_env: float = minf(t / 0.04, 1.0) * exp(-t * 4.2)
+		var hiss: float = (hp * 0.65 + lp * 0.35) * hiss_env * 0.72
+
+		# Pneumatic door clunk at 0.42s
+		var clunk: float = 0.0
+		if t >= 0.42:
+			var ct: float = t - 0.42
+			clunk = (sin(TAU * 135.0 * ct) * 0.55 + sin(TAU * 680.0 * ct) * 0.25) * exp(-ct * 26.0)
+
+		var s: float = tanh((hiss + clunk) * 1.2) * 0.78
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_beacon_activate() -> PackedVector2Array:
+	# Tactical radio uplink ping (ascending dual beep)
+	var duration: float = 0.44
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		if t < 0.14:
+			var env1: float = minf(t / 0.01, 1.0) * minf((0.14 - t) / 0.03, 1.0)
+			s = sin(TAU * 660.0 * t) * 0.52 * env1
+		elif t >= 0.18 and t < 0.40:
+			var lt: float = t - 0.18
+			var env2: float = minf(lt / 0.01, 1.0) * minf((0.22 - lt) / 0.05, 1.0)
+			s = (sin(TAU * 880.0 * lt) * 0.52 + sin(TAU * 1320.0 * lt) * 0.20) * env2
+		out[i] = Vector2(s * 0.76, s * 0.76)
+	return out
+
+
+func _synth_beacon_complete() -> PackedVector2Array:
+	# Strong uplink confirmed triad + radio chime
+	var duration: float = 0.78
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		var env1: float = minf(t / 0.01, 1.0) * exp(-t * 9.0)
+		s += sin(TAU * 523.25 * t) * 0.38 * env1
+		if t >= 0.10:
+			var t2: float = t - 0.10
+			s += sin(TAU * 659.25 * t2) * 0.40 * minf(t2 / 0.01, 1.0) * exp(-t2 * 7.5)
+		if t >= 0.20:
+			var t3: float = t - 0.20
+			s += (sin(TAU * 1046.5 * t3) * 0.48 + sin(TAU * 1567.98 * t3) * 0.18) * minf(t3 / 0.01, 1.0) * exp(-t3 * 4.5)
+		out[i] = Vector2(clampf(s * 0.78, -0.95, 0.95), clampf(s * 0.78, -0.95, 0.95))
+	return out
+
+
+func _synth_extraction_tick() -> PackedVector2Array:
+	var duration: float = 0.11
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var env: float = minf(t / 0.008, 1.0) * exp(-t * 32.0)
+		var s: float = (sin(TAU * 920.0 * t) * 0.55 + sin(TAU * 1840.0 * t) * 0.25) * env * 0.72
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_extraction_victory() -> PackedVector2Array:
+	# Triumphant low-poly synth extraction chord progression
+	var duration: float = 1.35
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		# Ascending hero notes: D4 -> F#4 -> A4 -> D5 sustained chord
+		var e1: float = minf(t / 0.02, 1.0) * exp(-t * 3.0)
+		s += (sin(TAU * 293.66 * t) * 0.35 + sin(TAU * 146.83 * t) * 0.25) * e1
+		if t >= 0.14:
+			var t2: float = t - 0.14
+			s += sin(TAU * 369.99 * t2) * 0.32 * minf(t2 / 0.02, 1.0) * exp(-t2 * 2.5)
+		if t >= 0.28:
+			var t3: float = t - 0.28
+			s += sin(TAU * 440.0 * t3) * 0.34 * minf(t3 / 0.02, 1.0) * exp(-t3 * 2.1)
+		if t >= 0.42:
+			var t4: float = t - 0.42
+			var e4: float = minf(t4 / 0.02, 1.0) * exp(-t4 * 1.9)
+			s += (sin(TAU * 587.33 * t4) * 0.42 + sin(TAU * 880.0 * t4) * 0.16) * e4
+		s = tanh(s * 1.1) * 0.72
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_ammo_pickup() -> PackedVector2Array:
+	var duration: float = 0.22
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		var e1: float = exp(-t * 48.0)
+		s += (sin(TAU * 1480.0 * t) * 0.42 + _rng.randf_range(-0.25, 0.25)) * e1
+		if t >= 0.07:
+			var lt: float = t - 0.07
+			var e2: float = exp(-lt * 28.0)
+			s += (sin(TAU * 2120.0 * lt) * 0.48 + sin(TAU * 1060.0 * lt) * 0.28) * e2
+		out[i] = Vector2(clampf(s * 0.75, -0.95, 0.95), clampf(s * 0.75, -0.95, 0.95))
+	return out
+
 

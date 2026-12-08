@@ -1,0 +1,1488 @@
+class_name ZoneGenerator
+extends Node3D
+
+## Milestone 3 Procedural / Modular District Zone Generator.
+## Assembles a deterministic or randomly seeded 5x5 low-poly town/industrial district
+## from 6 modular building block types with randomized obstacle scattering, perimeter
+## hazard boundaries, concealed zombie spawn anchors (VisibleOnScreenNotifier3D),
+## a clear Main Road Artery for Extraction Bus pathing, an optional Primary Extraction
+## Beacon objective, scavengeable Supply Crates, and a runtime-baked NavigationRegion3D.
+
+signal beacon_activated()
+signal beacon_progress_changed(progress: float, seconds_left: float)
+signal beacon_completed()
+
+enum TileType {
+	STRAIGHT_STREET,
+	INTERSECTION,
+	ALLEYWAY,
+	ABANDONED_STOREFRONT,
+	GAS_STATION,
+	DEAD_END,
+}
+
+enum BeaconState {
+	INACTIVE,
+	CHARGING,
+	COMPLETED,
+}
+
+const DIR_N: int = 1 # -Z
+const DIR_S: int = 2 # +Z
+const DIR_E: int = 4 # +X
+const DIR_W: int = 8 # -X
+
+const GRID_SIZE: int = 5
+const TILE_SIZE: float = 14.0
+const HALF_EXTENT: float = (GRID_SIZE * TILE_SIZE) * 0.5 # 35.0m -> 70x70m playable district
+const BUS_LANE_CLEARANCE: float = 4.25
+const BEACON_CHARGE_DURATION: float = 20.0
+const BEACON_INTERACT_RADIUS: float = 3.4
+const BEACON_LINK_RADIUS: float = 13.5
+const CRATE_INTERACT_RADIUS: float = 2.6
+
+const DISTRICT_PREFIXES: Array[String] = [
+	"ASHFALL", "IRONWORKS", "REDLINE", "CINDER", "BLACKWATER", "RUSTBELT", "NORTHGATE", "DEADWOOD",
+]
+const DISTRICT_SUFFIXES: Array[String] = [
+	"INDUSTRIAL", "TRANSIT WARD", "MARKET ROW", "DEPOT SECTOR", "FREIGHT DISTRICT", "QUARANTINE BLOCK",
+]
+
+var zone_seed: int = 0
+var district_name: String = "QUARANTINE SECTOR"
+
+# Grid data: [gz][gx] -> Dictionary { "type": TileType, "mask": int, "is_artery": bool }
+var _grid: Array = []
+var _artery_axis: int = 0 # 0 = East-West (X), 1 = North-South (Z)
+var _artery_index: int = 2 # Row (if axis 0) or Col (if axis 1)
+var _bus_dir: int = 1 # +1 or -1 along artery axis
+var _bus_stop_cell: Vector2i = Vector2i(2, 2)
+var _player_spawn_cell: Vector2i = Vector2i(0, 0)
+var _beacon_cell: Vector2i = Vector2i(4, 4)
+
+var _bus_entry_pos: Vector3 = Vector3.ZERO
+var _bus_stop_pos: Vector3 = Vector3.ZERO
+var _bus_exit_pos: Vector3 = Vector3.ZERO
+
+var _nav_region: NavigationRegion3D
+var _geometry_root: Node3D
+var _visual_root: Node3D
+var _spawn_root: Node3D
+
+var _player_spawn: Marker3D
+var _spawn_anchors: Array[Dictionary] = [] # { "marker": Marker3D, "notifier": VisibleOnScreenNotifier3D }
+var _tile_counts: Dictionary = {}
+
+# Primary Beacon Objective
+var _beacon_state: BeaconState = BeaconState.INACTIVE
+var _beacon_root: Node3D
+var _beacon_pos: Vector3 = Vector3.ZERO
+var _beacon_light: OmniLight3D
+var _beacon_orb: MeshInstance3D
+var _beacon_ring: Node3D
+var _beacon_charge_elapsed: float = 0.0
+
+# Supply Crates
+var _supply_crates: Array[Dictionary] = [] # { "node": Node3D, "lid": Node3D, "glow": MeshInstance3D, "pos": Vector3, "looted": bool }
+
+# Artery quarantine gate animated bars
+var _gate_bars: Array[Node3D] = []
+var _gates_open: bool = false
+var _gate_open_t: float = 0.0
+
+var _anim_time: float = 0.0
+var _rng := RandomNumberGenerator.new()
+
+# Shared low-poly materials
+var _mat_asphalt: StandardMaterial3D
+var _mat_road_line: StandardMaterial3D
+var _mat_crosswalk: StandardMaterial3D
+var _mat_sidewalk: StandardMaterial3D
+var _mat_alley_floor: StandardMaterial3D
+var _mat_building_a: StandardMaterial3D
+var _mat_building_b: StandardMaterial3D
+var _mat_building_c: StandardMaterial3D
+var _mat_brick: StandardMaterial3D
+var _mat_corrugated: StandardMaterial3D
+var _mat_wood_board: StandardMaterial3D
+var _mat_dark_metal: StandardMaterial3D
+var _mat_steel: StandardMaterial3D
+var _mat_concrete: StandardMaterial3D
+var _mat_hazard: StandardMaterial3D
+var _mat_rubble: StandardMaterial3D
+var _mat_car_rust: StandardMaterial3D
+var _mat_car_char: StandardMaterial3D
+var _mat_window_dark: StandardMaterial3D
+var _mat_lamp_sodium: StandardMaterial3D
+var _mat_neon_cyan: StandardMaterial3D
+var _mat_neon_pink: StandardMaterial3D
+var _mat_beacon_red: StandardMaterial3D
+var _mat_beacon_cyan: StandardMaterial3D
+var _mat_beacon_green: StandardMaterial3D
+var _mat_crate_glow: StandardMaterial3D
+
+
+func generate_zone(seed_value: int = -1) -> int:
+	_clear_existing_zone()
+
+	if seed_value < 0:
+		var seeder := RandomNumberGenerator.new()
+		seeder.randomize()
+		zone_seed = seeder.randi_range(100000, 999999999)
+	else:
+		zone_seed = seed_value
+
+	_rng.seed = zone_seed
+	district_name = "%s %s" % [
+		DISTRICT_PREFIXES[_rng.randi() % DISTRICT_PREFIXES.size()],
+		DISTRICT_SUFFIXES[_rng.randi() % DISTRICT_SUFFIXES.size()],
+	]
+
+	_init_materials()
+	_build_environment_and_lights()
+	_generate_grid_layout()
+	_compute_bus_route_and_key_cells()
+	_build_world_containers()
+	_build_base_ground_and_perimeter()
+	_build_all_tiles()
+	_scatter_obstacles()
+	_build_player_spawn()
+	_build_extraction_beacon()
+	_build_supply_crates()
+	_bake_navigation()
+
+	return zone_seed
+
+
+func _process(delta: float) -> void:
+	_anim_time += delta
+
+	# Animate Quarantine Artery Gate bars opening for the Extraction Bus
+	var target_gate: float = 1.0 if _gates_open else 0.0
+	if not is_equal_approx(_gate_open_t, target_gate):
+		_gate_open_t = move_toward(_gate_open_t, target_gate, delta * 1.4)
+		for bar in _gate_bars:
+			if is_instance_valid(bar):
+				bar.rotation_degrees.z = lerpf(0.0, 78.0, _gate_open_t)
+
+	# Animate Primary Extraction Beacon
+	if _beacon_ring != null and is_instance_valid(_beacon_ring):
+		var spin_speed: float = 0.85
+		if _beacon_state == BeaconState.CHARGING:
+			spin_speed = 4.6
+		elif _beacon_state == BeaconState.COMPLETED:
+			spin_speed = 2.0
+		_beacon_ring.rotation.y += delta * spin_speed
+
+	if _beacon_light != null and is_instance_valid(_beacon_light):
+		if _beacon_state == BeaconState.INACTIVE:
+			var pulse: float = 0.55 + 0.45 * sin(_anim_time * 3.0)
+			_beacon_light.light_energy = 1.4 + pulse * 1.4
+		elif _beacon_state == BeaconState.CHARGING:
+			var fast_pulse: float = 0.5 + 0.5 * sin(_anim_time * 12.0)
+			_beacon_light.light_energy = 2.2 + fast_pulse * 3.2
+		else:
+			_beacon_light.light_energy = 3.0
+
+
+func update_objectives(delta: float, player_pos: Vector3) -> Dictionary:
+	# Update charging beacon progress
+	if _beacon_state == BeaconState.CHARGING:
+		var dist_to_beacon: float = Vector2(player_pos.x - _beacon_pos.x, player_pos.z - _beacon_pos.z).length()
+		var rate: float = 1.0 if dist_to_beacon <= BEACON_LINK_RADIUS else 0.35
+		_beacon_charge_elapsed = minf(BEACON_CHARGE_DURATION, _beacon_charge_elapsed + delta * rate)
+		var progress: float = clampf(_beacon_charge_elapsed / BEACON_CHARGE_DURATION, 0.0, 1.0)
+		var secs_left: float = maxf(0.0, BEACON_CHARGE_DURATION - _beacon_charge_elapsed)
+		beacon_progress_changed.emit(progress, secs_left)
+		if _beacon_charge_elapsed >= BEACON_CHARGE_DURATION:
+			_complete_beacon()
+
+	# Return closest combat interactable (Beacon or Supply Crate)
+	if _beacon_state == BeaconState.INACTIVE:
+		var b_dist: float = Vector2(player_pos.x - _beacon_pos.x, player_pos.z - _beacon_pos.z).length()
+		if b_dist <= BEACON_INTERACT_RADIUS and absf(player_pos.y - _beacon_pos.y) < 2.6:
+			return {
+				"type": "beacon",
+				"prompt": "[E] Activate Extraction Beacon (Call Bus Early)",
+			}
+
+	for idx in range(_supply_crates.size()):
+		var crate: Dictionary = _supply_crates[idx]
+		if bool(crate["looted"]):
+			continue
+		var cpos: Vector3 = crate["pos"]
+		var c_dist: float = Vector2(player_pos.x - cpos.x, player_pos.z - cpos.z).length()
+		if c_dist <= CRATE_INTERACT_RADIUS and absf(player_pos.y - cpos.y) < 2.4:
+			return {
+				"type": "supply_crate",
+				"index": idx,
+				"prompt": "[E] Scavenge Supply Crate (Ammo + Medkit)",
+			}
+
+	return {}
+
+
+func activate_beacon() -> bool:
+	if _beacon_state != BeaconState.INACTIVE:
+		return false
+	_beacon_state = BeaconState.CHARGING
+	_beacon_charge_elapsed = 0.0
+	if _beacon_light != null:
+		_beacon_light.light_color = Color(1.0, 0.70, 0.18)
+	if _beacon_orb != null:
+		_beacon_orb.material_override = _mat_lamp_sodium
+	AudioManager.play_beacon_activate()
+	beacon_activated.emit()
+	return true
+
+
+func loot_supply_crate(index: int) -> bool:
+	if index < 0 or index >= _supply_crates.size():
+		return false
+	var crate: Dictionary = _supply_crates[index]
+	if bool(crate["looted"]):
+		return false
+	crate["looted"] = true
+	var lid: Node3D = crate.get("lid")
+	if lid != null and is_instance_valid(lid):
+		lid.rotation_degrees.x = -72.0
+		lid.position.y += 0.16
+		lid.position.z -= 0.16
+	var glow: MeshInstance3D = crate.get("glow")
+	if glow != null and is_instance_valid(glow):
+		glow.visible = false
+	var light: OmniLight3D = crate.get("light")
+	if light != null and is_instance_valid(light):
+		light.visible = false
+	AudioManager.play_ammo_pickup()
+	return true
+
+
+func set_artery_gates_open(open: bool) -> void:
+	_gates_open = open
+
+
+func get_player_spawn_transform() -> Transform3D:
+	if _player_spawn != null:
+		return _player_spawn.global_transform
+	return Transform3D(Basis.IDENTITY, Vector3(0.0, 0.15, 0.0))
+
+
+func get_spawn_anchors() -> Array[Dictionary]:
+	return _spawn_anchors
+
+
+func get_bus_route() -> Dictionary:
+	return {
+		"entry": _bus_entry_pos,
+		"stop": _bus_stop_pos,
+		"exit": _bus_exit_pos,
+		"artery_axis": _artery_axis,
+		"bus_dir": _bus_dir,
+	}
+
+
+func get_beacon_position() -> Vector3:
+	return _beacon_pos
+
+
+func get_beacon_state() -> BeaconState:
+	return _beacon_state
+
+
+func get_tile_type_counts() -> Dictionary:
+	return _tile_counts.duplicate()
+
+
+func get_navigation_region() -> NavigationRegion3D:
+	return _nav_region
+
+
+func get_cell_world_center(gx: int, gz: int) -> Vector3:
+	var half_grid: float = float(GRID_SIZE - 1) * 0.5
+	return Vector3((float(gx) - half_grid) * TILE_SIZE, 0.0, (float(gz) - half_grid) * TILE_SIZE)
+
+
+func _complete_beacon() -> void:
+	_beacon_state = BeaconState.COMPLETED
+	if _beacon_light != null:
+		_beacon_light.light_color = Color(0.24, 0.96, 0.52)
+	if _beacon_orb != null:
+		_beacon_orb.material_override = _mat_beacon_green
+	AudioManager.play_beacon_complete()
+	beacon_completed.emit()
+
+
+func _clear_existing_zone() -> void:
+	for child in get_children():
+		child.queue_free()
+	_grid.clear()
+	_spawn_anchors.clear()
+	_supply_crates.clear()
+	_gate_bars.clear()
+	_tile_counts.clear()
+	_beacon_state = BeaconState.INACTIVE
+	_beacon_charge_elapsed = 0.0
+	_gates_open = false
+	_gate_open_t = 0.0
+
+
+func _init_materials() -> void:
+	_mat_asphalt = MeshBuilder.create_flat_material(Color(0.14, 0.15, 0.17), 0.94, 0.03)
+	_mat_road_line = MeshBuilder.create_flat_material(Color(0.76, 0.62, 0.18), 0.88, 0.02)
+	_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.66, 0.68, 0.70), 0.90, 0.02)
+	_mat_sidewalk = MeshBuilder.create_flat_material(Color(0.29, 0.30, 0.31), 0.94, 0.03)
+	_mat_alley_floor = MeshBuilder.create_flat_material(Color(0.19, 0.20, 0.19), 0.96, 0.02)
+	_mat_building_a = MeshBuilder.create_flat_material(Color(0.27, 0.29, 0.33), 0.92, 0.06)
+	_mat_building_b = MeshBuilder.create_flat_material(Color(0.32, 0.27, 0.24), 0.93, 0.04)
+	_mat_building_c = MeshBuilder.create_flat_material(Color(0.22, 0.26, 0.28), 0.86, 0.16)
+	_mat_brick = MeshBuilder.create_flat_material(Color(0.38, 0.23, 0.20), 0.94, 0.03)
+	_mat_corrugated = MeshBuilder.create_flat_material(Color(0.24, 0.28, 0.31), 0.78, 0.30)
+	_mat_wood_board = MeshBuilder.create_flat_material(Color(0.42, 0.30, 0.19), 0.92, 0.02)
+	_mat_dark_metal = MeshBuilder.create_flat_material(Color(0.13, 0.14, 0.16), 0.66, 0.48)
+	_mat_steel = MeshBuilder.create_flat_material(Color(0.29, 0.34, 0.38), 0.68, 0.42)
+	_mat_concrete = MeshBuilder.create_flat_material(Color(0.38, 0.39, 0.38), 0.94, 0.03)
+	_mat_hazard = MeshBuilder.create_flat_material(Color(0.84, 0.58, 0.12), 0.78, 0.06)
+	_mat_rubble = MeshBuilder.create_flat_material(Color(0.31, 0.30, 0.28), 0.96, 0.02)
+	_mat_car_rust = MeshBuilder.create_flat_material(Color(0.36, 0.21, 0.16), 0.86, 0.24)
+	_mat_car_char = MeshBuilder.create_flat_material(Color(0.16, 0.17, 0.19), 0.88, 0.20)
+	_mat_window_dark = MeshBuilder.create_flat_material(Color(0.07, 0.09, 0.12), 0.40, 0.25)
+	_mat_lamp_sodium = MeshBuilder.create_flat_material(
+		Color(1.0, 0.82, 0.46), 0.25, 0.0, Color(1.0, 0.72, 0.30), 3.0
+	)
+	_mat_neon_cyan = MeshBuilder.create_flat_material(
+		Color(0.30, 0.92, 0.98), 0.2, 0.0, Color(0.24, 0.88, 1.0), 3.2
+	)
+	_mat_neon_pink = MeshBuilder.create_flat_material(
+		Color(0.98, 0.32, 0.46), 0.2, 0.0, Color(1.0, 0.24, 0.40), 2.8
+	)
+	_mat_beacon_red = MeshBuilder.create_flat_material(
+		Color(0.96, 0.18, 0.14), 0.25, 0.0, Color(1.0, 0.16, 0.10), 3.0
+	)
+	_mat_beacon_cyan = MeshBuilder.create_flat_material(
+		Color(0.22, 0.90, 1.0), 0.2, 0.0, Color(0.20, 0.86, 1.0), 3.6
+	)
+	_mat_beacon_green = MeshBuilder.create_flat_material(
+		Color(0.24, 0.96, 0.52), 0.2, 0.0, Color(0.20, 0.95, 0.48), 3.4
+	)
+	_mat_crate_glow = MeshBuilder.create_flat_material(
+		Color(0.36, 0.96, 0.56), 0.2, 0.0, Color(0.28, 0.92, 0.48), 2.6
+	)
+
+
+func _build_environment_and_lights() -> void:
+	var env := Environment.new()
+
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.04, 0.06, 0.11)
+	sky_mat.sky_horizon_color = Color(0.14, 0.16, 0.22)
+	sky_mat.ground_bottom_color = Color(0.05, 0.06, 0.08)
+	sky_mat.ground_horizon_color = Color(0.11, 0.13, 0.17)
+	sky_mat.sky_curve = 0.22
+
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.24, 0.28, 0.36)
+	env.ambient_light_energy = 0.72
+
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.08
+
+	# Atmospheric quarantine haze thickening toward map perimeter
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_light_color = Color(0.12, 0.15, 0.20)
+	env.fog_light_energy = 0.88
+	env.fog_density = 0.014
+
+	env.glow_enabled = true
+	env.glow_intensity = 0.48
+	env.glow_bloom = 0.16
+	env.glow_hdr_threshold = 1.08
+
+	var world_env := WorldEnvironment.new()
+	world_env.name = "ZoneWorldEnvironment"
+	world_env.environment = env
+	add_child(world_env)
+
+	var moon := DirectionalLight3D.new()
+	moon.name = "DistrictMoonLight"
+	moon.light_color = Color(0.76, 0.84, 1.0)
+	moon.light_energy = 1.15
+	moon.shadow_enabled = true
+	moon.shadow_bias = 0.04
+	moon.rotation_degrees = Vector3(-54.0, _rng.randf_range(-45.0, 45.0), 0.0)
+	add_child(moon)
+
+
+func _generate_grid_layout() -> void:
+	_grid.clear()
+	for gz in range(GRID_SIZE):
+		var row: Array = []
+		for gx in range(GRID_SIZE):
+			row.append({
+				"gx": gx,
+				"gz": gz,
+				"type": TileType.STRAIGHT_STREET,
+				"mask": 0,
+				"is_artery": false,
+			})
+		_grid.append(row)
+
+	# 1) Pick Main Road Artery (straight corridor spanning the 5x5 district for the Extraction Bus)
+	_artery_axis = _rng.randi() % 2 # 0: East-West row, 1: North-South col
+	_artery_index = _rng.randi_range(1, GRID_SIZE - 2) # Keep inside [1..3] so districts flank both sides
+	_bus_dir = 1 if (_rng.randi() % 2 == 0) else -1
+
+	var artery_cells: Array[Vector2i] = []
+	for i in range(GRID_SIZE):
+		var c: Vector2i = Vector2i(i, _artery_index) if _artery_axis == 0 else Vector2i(_artery_index, i)
+		artery_cells.append(c)
+		_grid[c.y][c.x]["is_artery"] = true
+
+	# Connect consecutive artery tiles
+	for i in range(GRID_SIZE - 1):
+		_connect_cells(artery_cells[i], artery_cells[i + 1])
+
+	# Open perimeter gate ends along the artery axis
+	if _artery_axis == 0:
+		_grid[_artery_index][0]["mask"] |= DIR_W
+		_grid[_artery_index][GRID_SIZE - 1]["mask"] |= DIR_E
+	else:
+		_grid[0][_artery_index]["mask"] |= DIR_N
+		_grid[GRID_SIZE - 1][_artery_index]["mask"] |= DIR_S
+
+	# 2) Build guaranteed connected spanning tree from the artery into every off-artery tile
+	var visited: Dictionary = {}
+	var frontier: Array[Vector2i] = []
+	for c in artery_cells:
+		visited[c] = true
+		frontier.append(c)
+
+	while visited.size() < GRID_SIZE * GRID_SIZE:
+		# Pick a random visited node that has at least one unvisited orthogonal neighbor
+		var candidates: Array[Vector2i] = []
+		for cell in frontier:
+			var unvisited_nb: Array[Vector2i] = _get_unvisited_neighbors(cell, visited)
+			if not unvisited_nb.is_empty():
+				candidates.append(cell)
+		if candidates.is_empty():
+			break
+		var src: Vector2i = candidates[_rng.randi() % candidates.size()]
+		var nbs: Array[Vector2i] = _get_unvisited_neighbors(src, visited)
+		var dst: Vector2i = nbs[_rng.randi() % nbs.size()]
+		_connect_cells(src, dst)
+		visited[dst] = true
+		frontier.append(dst)
+
+	# 3) Add tactical kiting loop connections (~38% of remaining internal edges) while leaving some dead-ends!
+	var loop_budget: int = 8
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			if loop_budget <= 0:
+				break
+			var a := Vector2i(gx, gz)
+			for nb in [Vector2i(gx + 1, gz), Vector2i(gx, gz + 1)]:
+				if nb.x >= GRID_SIZE or nb.y >= GRID_SIZE:
+					continue
+				if _are_connected(a, nb):
+					continue
+				# Keep at least a couple leaf cells so DEAD_END tiles naturally occur
+				var deg_a: int = _count_bits(int(_grid[a.y][a.x]["mask"]))
+				var deg_b: int = _count_bits(int(_grid[nb.y][nb.x]["mask"]))
+				if deg_a == 1 and deg_b == 1 and _rng.randf() < 0.65:
+					continue
+				if _rng.randf() < 0.36:
+					_connect_cells(a, nb)
+					loop_budget -= 1
+
+	# 4) Assign modular building block types across all 25 tiles
+	_assign_tile_types()
+
+
+func _assign_tile_types() -> void:
+	_tile_counts.clear()
+	for t_id in TileType.values():
+		_tile_counts[t_id] = 0
+
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			var cell: Dictionary = _grid[gz][gx]
+			var mask: int = int(cell["mask"])
+			var deg: int = _count_bits(mask)
+			var is_artery: bool = bool(cell["is_artery"])
+			var tile_type: TileType = TileType.STRAIGHT_STREET
+
+			if is_artery:
+				if deg >= 3:
+					tile_type = TileType.INTERSECTION
+				else:
+					tile_type = TileType.STRAIGHT_STREET
+			else:
+				if deg <= 1:
+					var r1: float = _rng.randf()
+					if r1 < 0.65:
+						tile_type = TileType.DEAD_END
+					elif r1 < 0.85:
+						tile_type = TileType.ABANDONED_STOREFRONT
+					else:
+						tile_type = TileType.GAS_STATION
+				elif deg == 2:
+					var straight_ns: bool = (mask == (DIR_N | DIR_S))
+					var straight_ew: bool = (mask == (DIR_E | DIR_W))
+					if straight_ns or straight_ew:
+						var r2: float = _rng.randf()
+						if r2 < 0.48:
+							tile_type = TileType.ALLEYWAY
+						elif r2 < 0.78:
+							tile_type = TileType.ABANDONED_STOREFRONT
+						else:
+							tile_type = TileType.STRAIGHT_STREET
+					else:
+						var r_corner: float = _rng.randf()
+						if r_corner < 0.42:
+							tile_type = TileType.ABANDONED_STOREFRONT
+						elif r_corner < 0.74:
+							tile_type = TileType.GAS_STATION
+						else:
+							tile_type = TileType.ALLEYWAY
+				else:
+					var r3: float = _rng.randf()
+					if r3 < 0.38:
+						tile_type = TileType.INTERSECTION
+					elif r3 < 0.72:
+						tile_type = TileType.GAS_STATION
+					else:
+						tile_type = TileType.ABANDONED_STOREFRONT
+
+			cell["type"] = tile_type
+			_tile_counts[tile_type] = int(_tile_counts.get(tile_type, 0)) + 1
+
+	# Ensure every single one of the 6 modular tile types is present in every district
+	var non_artery_cells: Array[Vector2i] = []
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			if not bool(_grid[gz][gx]["is_artery"]):
+				non_artery_cells.append(Vector2i(gx, gz))
+
+	for required_type in [
+		TileType.DEAD_END,
+		TileType.GAS_STATION,
+		TileType.ABANDONED_STOREFRONT,
+		TileType.ALLEYWAY,
+		TileType.INTERSECTION,
+		TileType.STRAIGHT_STREET,
+	]:
+		if int(_tile_counts.get(required_type, 0)) > 0:
+			continue
+		if non_artery_cells.is_empty():
+			continue
+		# Pick a non-artery tile whose current type has > 1 copy
+		var chosen := non_artery_cells[_rng.randi() % non_artery_cells.size()]
+		for cand in non_artery_cells:
+			var cur_t: int = int(_grid[cand.y][cand.x]["type"])
+			if int(_tile_counts.get(cur_t, 0)) > 1:
+				chosen = cand
+				break
+		var old_t: int = int(_grid[chosen.y][chosen.x]["type"])
+		_tile_counts[old_t] = maxi(0, int(_tile_counts.get(old_t, 0)) - 1)
+		_grid[chosen.y][chosen.x]["type"] = required_type
+		_tile_counts[required_type] = int(_tile_counts.get(required_type, 0)) + 1
+
+
+func _compute_bus_route_and_key_cells() -> void:
+	# Bus stop is placed at an interior tile along the Main Road Artery (index 1, 2, or 3)
+	var stop_idx: int = _rng.randi_range(1, GRID_SIZE - 2)
+	if _artery_axis == 0:
+		_bus_stop_cell = Vector2i(stop_idx, _artery_index)
+		_bus_stop_pos = get_cell_world_center(_bus_stop_cell.x, _bus_stop_cell.y)
+		var entry_x: float = -HALF_EXTENT - 14.0 if _bus_dir > 0 else HALF_EXTENT + 14.0
+		var exit_x: float = HALF_EXTENT + 16.0 if _bus_dir > 0 else -HALF_EXTENT - 16.0
+		_bus_entry_pos = Vector3(entry_x, 0.0, _bus_stop_pos.z)
+		_bus_exit_pos = Vector3(exit_x, 0.0, _bus_stop_pos.z)
+	else:
+		_bus_stop_cell = Vector2i(_artery_index, stop_idx)
+		_bus_stop_pos = get_cell_world_center(_bus_stop_cell.x, _bus_stop_cell.y)
+		var entry_z: float = -HALF_EXTENT - 14.0 if _bus_dir > 0 else HALF_EXTENT + 14.0
+		var exit_z: float = HALF_EXTENT + 16.0 if _bus_dir > 0 else -HALF_EXTENT - 16.0
+		_bus_entry_pos = Vector3(_bus_stop_pos.x, 0.0, entry_z)
+		_bus_exit_pos = Vector3(_bus_stop_pos.x, 0.0, exit_z)
+
+	# Player spawns on a non-artery tile at least 2 grid steps from the bus stop
+	var spawn_candidates: Array[Vector2i] = []
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			if bool(_grid[gz][gx]["is_artery"]):
+				continue
+			var d: int = abs(gx - _bus_stop_cell.x) + abs(gz - _bus_stop_cell.y)
+			if d >= 2:
+				spawn_candidates.append(Vector2i(gx, gz))
+	if spawn_candidates.is_empty():
+		_player_spawn_cell = Vector2i(0, 0)
+	else:
+		_player_spawn_cell = spawn_candidates[_rng.randi() % spawn_candidates.size()]
+
+	# Primary Extraction Beacon placed on an open non-artery tile far from Player Spawn
+	var beacon_candidates: Array[Vector2i] = []
+	var best_cell := Vector2i(GRID_SIZE - 1, GRID_SIZE - 1)
+	var best_dist: int = -1
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			var c := Vector2i(gx, gz)
+			if bool(_grid[gz][gx]["is_artery"]) or c == _player_spawn_cell:
+				continue
+			var d_spawn: int = abs(gx - _player_spawn_cell.x) + abs(gz - _player_spawn_cell.y)
+			if d_spawn > best_dist:
+				best_dist = d_spawn
+				best_cell = c
+			if d_spawn >= 3:
+				beacon_candidates.append(c)
+	_beacon_cell = beacon_candidates[_rng.randi() % beacon_candidates.size()] if not beacon_candidates.is_empty() else best_cell
+	_beacon_pos = get_cell_world_center(_beacon_cell.x, _beacon_cell.y)
+
+
+func _build_world_containers() -> void:
+	_nav_region = NavigationRegion3D.new()
+	_nav_region.name = "DistrictNavigation"
+	add_child(_nav_region)
+
+	_geometry_root = Node3D.new()
+	_geometry_root.name = "DistrictGeometry"
+	_nav_region.add_child(_geometry_root)
+
+	_visual_root = Node3D.new()
+	_visual_root.name = "DistrictVisuals"
+	add_child(_visual_root)
+
+	_spawn_root = Node3D.new()
+	_spawn_root.name = "ZombieSpawnAnchors"
+	add_child(_spawn_root)
+
+
+func _build_base_ground_and_perimeter() -> void:
+	var full_span: float = HALF_EXTENT * 2.0 + 4.0
+	# Continuous solid ground slab (includes extra apron under perimeter so nothing ever falls through)
+	MeshBuilder.add_static_box(
+		_geometry_root,
+		"DistrictGroundSlab",
+		Vector3(full_span + 28.0, 1.0, full_span + 28.0),
+		_mat_asphalt,
+		Vector3(0.0, -0.5, 0.0),
+		Vector3.ZERO,
+		1
+	)
+
+	# Perimeter hazard walls, collapsed road barricades, corrugated fences & red warning beacons
+	var wall_h: float = 5.4
+	var wall_t: float = 1.6
+	var wy: float = wall_h * 0.5
+	var edge_off: float = HALF_EXTENT + wall_t * 0.5
+
+	# Build each perimeter side segmented around the Main Road Artery gate openings
+	_build_perimeter_edge(DIR_N, Vector3(0.0, 0.0, -edge_off), wall_h, wall_t)
+	_build_perimeter_edge(DIR_S, Vector3(0.0, 0.0, edge_off), wall_h, wall_t)
+	_build_perimeter_edge(DIR_W, Vector3(-edge_off, 0.0, 0.0), wall_h, wall_t)
+	_build_perimeter_edge(DIR_E, Vector3(edge_off, 0.0, 0.0), wall_h, wall_t)
+
+
+func _build_perimeter_edge(dir_bit: int, edge_center: Vector3, wall_h: float, wall_t: float) -> void:
+	var is_ns: bool = (dir_bit == DIR_N or dir_bit == DIR_S)
+	var has_gate: bool = (is_ns and _artery_axis == 1) or ((not is_ns) and _artery_axis == 0)
+	var gate_coord: float = (float(_artery_index) - float(GRID_SIZE - 1) * 0.5) * TILE_SIZE
+	var gate_half_w: float = 4.4
+
+	if not has_gate:
+		var span: float = HALF_EXTENT * 2.0 + wall_t * 2.0
+		var sz: Vector3 = Vector3(span, wall_h, wall_t) if is_ns else Vector3(wall_t, wall_h, span)
+		MeshBuilder.add_static_box(
+			_geometry_root, "PerimeterWall_%d" % dir_bit, sz, _mat_concrete,
+			edge_center + Vector3(0.0, wall_h * 0.5, 0.0), Vector3.ZERO, 1
+		)
+		_decorate_perimeter_strip(dir_bit, -HALF_EXTENT, HALF_EXTENT, edge_center)
+	else:
+		# Left segment: -HALF_EXTENT .. (gate_coord - gate_half_w)
+		var left_start: float = -HALF_EXTENT - wall_t
+		var left_end: float = gate_coord - gate_half_w
+		var left_len: float = left_end - left_start
+		if left_len > 0.5:
+			var lmid: float = (left_start + left_end) * 0.5
+			var lpos: Vector3 = Vector3(lmid, wall_h * 0.5, edge_center.z) if is_ns else Vector3(edge_center.x, wall_h * 0.5, lmid)
+			var lsz: Vector3 = Vector3(left_len, wall_h, wall_t) if is_ns else Vector3(wall_t, wall_h, left_len)
+			MeshBuilder.add_static_box(_geometry_root, "PerimeterWallL_%d" % dir_bit, lsz, _mat_concrete, lpos, Vector3.ZERO, 1)
+			_decorate_perimeter_strip(dir_bit, left_start, left_end, edge_center)
+
+		# Right segment: (gate_coord + gate_half_w) .. HALF_EXTENT
+		var right_start: float = gate_coord + gate_half_w
+		var right_end: float = HALF_EXTENT + wall_t
+		var right_len: float = right_end - right_start
+		if right_len > 0.5:
+			var rmid: float = (right_start + right_end) * 0.5
+			var rpos: Vector3 = Vector3(rmid, wall_h * 0.5, edge_center.z) if is_ns else Vector3(edge_center.x, wall_h * 0.5, rmid)
+			var rsz: Vector3 = Vector3(right_len, wall_h, wall_t) if is_ns else Vector3(wall_t, wall_h, right_len)
+			MeshBuilder.add_static_box(_geometry_root, "PerimeterWallR_%d" % dir_bit, rsz, _mat_concrete, rpos, Vector3.ZERO, 1)
+			_decorate_perimeter_strip(dir_bit, right_start, right_end, edge_center)
+
+		# Invisible boundary collider across the artery gate gap so player & zombies NEVER exit the map,
+		# while the kinematic Extraction Bus drives right through the visual archway!
+		var blocker := StaticBody3D.new()
+		blocker.name = "ArteryBoundaryBlocker_%d" % dir_bit
+		blocker.collision_layer = 1
+		blocker.collision_mask = 0
+		var bcol := CollisionShape3D.new()
+		var bbox := BoxShape3D.new()
+		bbox.size = Vector3(gate_half_w * 2.0 + 0.4, wall_h, 0.8) if is_ns else Vector3(0.8, wall_h, gate_half_w * 2.0 + 0.4)
+		bcol.shape = bbox
+		blocker.add_child(bcol)
+		blocker.position = Vector3(gate_coord, wall_h * 0.5, edge_center.z) if is_ns else Vector3(edge_center.x, wall_h * 0.5, gate_coord)
+		_geometry_root.add_child(blocker)
+
+		# Industrial Quarantine Gate Archway + animated barrier arm
+		var arch := Node3D.new()
+		arch.name = "QuarantineGateArch_%d" % dir_bit
+		arch.position = Vector3(gate_coord, 0.0, edge_center.z) if is_ns else Vector3(edge_center.x, 0.0, gate_coord)
+		if not is_ns:
+			arch.rotation_degrees.y = 90.0
+		_visual_root.add_child(arch)
+
+		var pillar_m := MeshBuilder.create_faceted_box(Vector3(1.1, 6.2, 1.4))
+		MeshBuilder.add_mesh_part(arch, "PillarL", pillar_m, _mat_dark_metal, Vector3(-gate_half_w - 0.3, 3.1, 0.0))
+		MeshBuilder.add_mesh_part(arch, "PillarR", pillar_m, _mat_dark_metal, Vector3(gate_half_w + 0.3, 3.1, 0.0))
+		MeshBuilder.add_mesh_part(arch, "HeaderBeam", MeshBuilder.create_faceted_box(Vector3(gate_half_w * 2.0 + 1.8, 0.9, 1.5)), _mat_steel, Vector3(0.0, 5.75, 0.0))
+		MeshBuilder.add_mesh_part(arch, "HeaderHazard", MeshBuilder.create_faceted_box(Vector3(gate_half_w * 2.0 + 1.4, 0.24, 1.62)), _mat_hazard, Vector3(0.0, 5.42, 0.0))
+		MeshBuilder.add_mesh_part(arch, "BeaconL", MeshBuilder.create_faceted_box(Vector3(0.36, 0.36, 0.36)), _mat_beacon_red, Vector3(-gate_half_w - 0.3, 6.38, 0.0), Vector3.ZERO, false)
+		MeshBuilder.add_mesh_part(arch, "BeaconR", MeshBuilder.create_faceted_box(Vector3(0.36, 0.36, 0.36)), _mat_beacon_red, Vector3(gate_half_w + 0.3, 6.38, 0.0), Vector3.ZERO, false)
+
+		# Retractable hazard barrier arm (raises when Extraction Bus approaches!)
+		var arm_pivot := Node3D.new()
+		arm_pivot.name = "GateArmPivot"
+		arm_pivot.position = Vector3(-gate_half_w + 0.2, 1.15, 0.0)
+		arch.add_child(arm_pivot)
+		MeshBuilder.add_mesh_part(arm_pivot, "ArmBar", MeshBuilder.create_faceted_box(Vector3(gate_half_w * 2.0 - 0.5, 0.18, 0.18)), _mat_hazard, Vector3(gate_half_w - 0.25, 0.0, 0.0))
+		_gate_bars.append(arm_pivot)
+
+
+func _decorate_perimeter_strip(dir_bit: int, start_c: float, end_c: float, edge_center: Vector3) -> void:
+	var is_ns: bool = (dir_bit == DIR_N or dir_bit == DIR_S)
+	var inward_sign: float = 1.0 if (dir_bit == DIR_N or dir_bit == DIR_W) else -1.0
+	var length: float = end_c - start_c
+	var steps: int = maxi(1, int(floor(length / 7.0)))
+	var post_m := MeshBuilder.create_faceted_box(Vector3(0.45, 6.2, 0.45))
+	var hazard_m := MeshBuilder.create_faceted_box(Vector3(5.4, 0.36, 0.22))
+	var beacon_m := MeshBuilder.create_faceted_box(Vector3(0.30, 0.24, 0.30))
+
+	for i in range(steps):
+		var c: float = lerpf(start_c + 2.5, end_c - 2.5, float(i) / float(maxi(steps - 1, 1)))
+		var pos: Vector3
+		var rot_y: float = 0.0
+		if is_ns:
+			pos = Vector3(c, 0.0, edge_center.z + inward_sign * 0.92)
+		else:
+			pos = Vector3(edge_center.x + inward_sign * 0.92, 0.0, c)
+			rot_y = 90.0
+		var holder := Node3D.new()
+		holder.position = pos
+		holder.rotation_degrees.y = rot_y
+		_visual_root.add_child(holder)
+		MeshBuilder.add_mesh_part(holder, "Post", post_m, _mat_dark_metal, Vector3(0.0, 3.1, 0.0))
+		MeshBuilder.add_mesh_part(holder, "HazardBand", hazard_m, _mat_hazard, Vector3(0.0, 1.35, 0.0))
+		if i % 2 == 0:
+			MeshBuilder.add_mesh_part(holder, "WarnLamp", beacon_m, _mat_beacon_red, Vector3(0.0, 6.32, 0.0), Vector3.ZERO, false)
+
+
+func _build_all_tiles() -> void:
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			var cell: Dictionary = _grid[gz][gx]
+			var center: Vector3 = get_cell_world_center(gx, gz)
+			var tile_type: TileType = cell["type"]
+			var mask: int = int(cell["mask"])
+			var is_artery: bool = bool(cell["is_artery"])
+
+			match tile_type:
+				TileType.STRAIGHT_STREET:
+					_build_tile_straight_street(gx, gz, center, mask, is_artery)
+				TileType.INTERSECTION:
+					_build_tile_intersection(gx, gz, center, mask, is_artery)
+				TileType.ALLEYWAY:
+					_build_tile_alleyway(gx, gz, center, mask)
+				TileType.ABANDONED_STOREFRONT:
+					_build_tile_storefront(gx, gz, center, mask)
+				TileType.GAS_STATION:
+					_build_tile_gas_station(gx, gz, center, mask)
+				TileType.DEAD_END:
+					_build_tile_dead_end(gx, gz, center, mask)
+
+			# Register concealed zombie spawn anchors for non-player-spawn tiles
+			if Vector2i(gx, gz) != _player_spawn_cell:
+				_register_tile_spawn_anchors(gx, gz, center, tile_type, mask, is_artery)
+
+
+func _build_tile_straight_street(gx: int, gz: int, center: Vector3, mask: int, is_artery: bool) -> void:
+	var vis := _make_tile_visual_node("StraightStreet_%d_%d" % [gx, gz], center)
+	var ew: bool = (mask & (DIR_E | DIR_W)) != 0
+	if is_artery:
+		ew = (_artery_axis == 0)
+
+	# Road markings (dashed yellow centerline)
+	var dash_mesh := MeshBuilder.create_faceted_box(Vector3(2.4, 0.02, 0.22) if ew else Vector3(0.22, 0.02, 2.4))
+	for off in [-4.0, 0.0, 4.0]:
+		var p: Vector3 = Vector3(off, 0.015, 0.0) if ew else Vector3(0.0, 0.015, off)
+		MeshBuilder.add_mesh_part(vis, "Dash_%d" % int(off), dash_mesh, _mat_road_line, p, Vector3.ZERO, false)
+
+	# Sidewalks & low-poly apartment/warehouse facades on closed edges
+	_build_closed_edge_structures(gx, gz, center, mask, 2.8, false)
+
+	# Streetlamp on one corner sidewalk
+	var lamp_pos: Vector3 = Vector3(4.2, 0.0, -4.6) if ew else Vector3(-4.6, 0.0, 4.2)
+	_add_streetlamp(vis, lamp_pos, (gx + gz) % 2 == 0)
+
+
+func _build_tile_intersection(gx: int, gz: int, center: Vector3, mask: int, is_artery: bool) -> void:
+	var vis := _make_tile_visual_node("Intersection_%d_%d" % [gx, gz], center)
+
+	# Crosswalk stripes on every open arm
+	var stripe_ns := MeshBuilder.create_faceted_box(Vector3(0.55, 0.02, 1.5))
+	var stripe_ew := MeshBuilder.create_faceted_box(Vector3(1.5, 0.02, 0.55))
+	if (mask & DIR_N) != 0:
+		for sx in [-2.2, -0.75, 0.75, 2.2]:
+			MeshBuilder.add_mesh_part(vis, "CW_N_%d" % int(sx * 10), stripe_ns, _mat_crosswalk, Vector3(sx, 0.016, -5.2), Vector3.ZERO, false)
+	if (mask & DIR_S) != 0:
+		for sx in [-2.2, -0.75, 0.75, 2.2]:
+			MeshBuilder.add_mesh_part(vis, "CW_S_%d" % int(sx * 10), stripe_ns, _mat_crosswalk, Vector3(sx, 0.016, 5.2), Vector3.ZERO, false)
+	if (mask & DIR_W) != 0:
+		for sz in [-2.2, -0.75, 0.75, 2.2]:
+			MeshBuilder.add_mesh_part(vis, "CW_W_%d" % int(sz * 10), stripe_ew, _mat_crosswalk, Vector3(-5.2, 0.016, sz), Vector3.ZERO, false)
+	if (mask & DIR_E) != 0:
+		for sz in [-2.2, -0.75, 0.75, 2.2]:
+			MeshBuilder.add_mesh_part(vis, "CW_E_%d" % int(sz * 10), stripe_ew, _mat_crosswalk, Vector3(5.2, 0.016, sz), Vector3.ZERO, false)
+
+	# 4 solid corner building pilasters/curbs leaving a generous 8.4m-wide open junction
+	var corner_offsets: Array[Vector3] = [
+		Vector3(-5.3, 0.0, -5.3),
+		Vector3(5.3, 0.0, -5.3),
+		Vector3(-5.3, 0.0, 5.3),
+		Vector3(5.3, 0.0, 5.3),
+	]
+	for idx in range(corner_offsets.size()):
+		var cp: Vector3 = corner_offsets[idx]
+		var h: float = _rng.randf_range(4.4, 7.2)
+		var mat: StandardMaterial3D = _pick_building_mat()
+		MeshBuilder.add_static_box(
+			_geometry_root, "IntCorner_%d_%d_%d" % [gx, gz, idx],
+			Vector3(3.2, h, 3.2), mat, center + cp + Vector3(0.0, h * 0.5, 0.0), Vector3.ZERO, 1
+		)
+		MeshBuilder.add_mesh_part(vis, "CornerTrim_%d" % idx, MeshBuilder.create_faceted_box(Vector3(3.38, 0.30, 3.38)), _mat_dark_metal, cp + Vector3(0.0, h + 0.12, 0.0))
+
+	# Any closed edges on a T-intersection get a recessed facade wall
+	_build_closed_edge_structures(gx, gz, center, mask, 2.2, false)
+
+	# Overhead intersection streetlamp & glowing amber traffic caution beacon
+	_add_streetlamp(vis, Vector3(-3.9, 0.0, -3.9), true)
+	if is_artery and Vector2i(gx, gz) == _bus_stop_cell:
+		# Painted EVAC BUS STOP bay strip on the ground so players can visually spot the bus lane
+		var stop_strip := MeshBuilder.create_faceted_box(Vector3(7.5, 0.025, 0.55) if _artery_axis == 0 else Vector3(0.55, 0.025, 7.5))
+		var off1: Vector3 = Vector3(0.0, 0.018, -3.5) if _artery_axis == 0 else Vector3(-3.5, 0.018, 0.0)
+		var off2: Vector3 = Vector3(0.0, 0.018, 3.5) if _artery_axis == 0 else Vector3(3.5, 0.018, 0.0)
+		MeshBuilder.add_mesh_part(vis, "BusBayA", stop_strip, _mat_hazard, off1, Vector3.ZERO, false)
+		MeshBuilder.add_mesh_part(vis, "BusBayB", stop_strip, _mat_hazard, off2, Vector3.ZERO, false)
+
+
+func _build_tile_alleyway(gx: int, gz: int, center: Vector3, mask: int) -> void:
+	var vis := _make_tile_visual_node("Alleyway_%d_%d" % [gx, gz], center)
+	MeshBuilder.add_mesh_part(vis, "AlleyFloor", MeshBuilder.create_faceted_box(Vector3(13.8, 0.02, 13.8)), _mat_alley_floor, Vector3(0.0, 0.012, 0.0), Vector3.ZERO, false)
+
+	# Thicker industrial brick/corrugated walls narrowing the alley to a tense ~4.8m corridor
+	_build_closed_edge_structures(gx, gz, center, mask, 4.1, true)
+
+	# Overhead industrial pipe bridges for distinct low-poly alleyway silhouette
+	var pipe_ew: bool = (mask & (DIR_N | DIR_S)) != 0
+	var pipe_mesh := MeshBuilder.create_faceted_cylinder(0.18, 0.18, 9.2, 6)
+	var rot: Vector3 = Vector3(0.0, 0.0, 90.0) if pipe_ew else Vector3(90.0, 0.0, 0.0)
+	MeshBuilder.add_mesh_part(vis, "Pipe1", pipe_mesh, _mat_steel, Vector3(0.0, 4.3, -1.6 if pipe_ew else 0.0), rot)
+	MeshBuilder.add_mesh_part(vis, "Pipe2", pipe_mesh, _mat_dark_metal, Vector3(0.0, 4.7, 1.8 if pipe_ew else 0.0), rot)
+
+	# Moody alley sconce light
+	MeshBuilder.add_mesh_part(vis, "AlleyBulb", MeshBuilder.create_faceted_box(Vector3(0.32, 0.16, 0.32)), _mat_neon_cyan, Vector3(0.0, 4.05, 0.0), Vector3.ZERO, false)
+	if (gx + gz) % 2 == 0:
+		var light := OmniLight3D.new()
+		light.position = Vector3(0.0, 3.7, 0.0)
+		light.light_color = Color(0.55, 0.88, 0.96)
+		light.light_energy = 1.65
+		light.omni_range = 12.0
+		light.omni_attenuation = 1.4
+		light.shadow_enabled = false
+		vis.add_child(light)
+
+
+func _build_tile_storefront(gx: int, gz: int, center: Vector3, mask: int) -> void:
+	var vis := _make_tile_visual_node("Storefront_%d_%d" % [gx, gz], center)
+	MeshBuilder.add_mesh_part(vis, "SidewalkPad", MeshBuilder.create_faceted_box(Vector3(13.6, 0.025, 13.6)), _mat_sidewalk, Vector3(0.0, 0.012, 0.0), Vector3.ZERO, false)
+
+	# Build closed sides, turning the first closed side into a detailed Abandoned Storefront facade!
+	var built_shop: bool = false
+	for dir_bit in [DIR_N, DIR_S, DIR_E, DIR_W]:
+		if (mask & dir_bit) != 0:
+			continue
+		if not built_shop:
+			built_shop = true
+			_build_storefront_facade(gx, gz, center, vis, dir_bit)
+		else:
+			_build_single_closed_wall(gx, gz, center, dir_bit, 2.8, false)
+
+	# If all 4 edges are open (rare), place a small central kiosk/newsstand cover structure
+	if not built_shop:
+		MeshBuilder.add_static_box(
+			_geometry_root, "Kiosk_%d_%d" % [gx, gz],
+			Vector3(3.2, 2.8, 2.4), _mat_brick, center + Vector3(0.0, 1.4, 0.0), Vector3.ZERO, 1
+		)
+		MeshBuilder.add_mesh_part(vis, "KioskRoof", MeshBuilder.create_faceted_box(Vector3(3.8, 0.24, 3.0)), _mat_corrugated, Vector3(0.0, 2.92, 0.0))
+
+
+func _build_storefront_facade(gx: int, gz: int, center: Vector3, vis: Node3D, dir_bit: int) -> void:
+	var shop_depth: float = 3.6
+	var shop_h: float = 5.4
+	var offset_mag: float = TILE_SIZE * 0.5 - shop_depth * 0.5
+	var local_pos: Vector3
+	var rot_y: float = 0.0
+	match dir_bit:
+		DIR_N:
+			local_pos = Vector3(0.0, 0.0, -offset_mag)
+			rot_y = 0.0
+		DIR_S:
+			local_pos = Vector3(0.0, 0.0, offset_mag)
+			rot_y = 180.0
+		DIR_W:
+			local_pos = Vector3(-offset_mag, 0.0, 0.0)
+			rot_y = 90.0
+		DIR_E:
+			local_pos = Vector3(offset_mag, 0.0, 0.0)
+			rot_y = -90.0
+
+	var size_world: Vector3 = Vector3(13.2, shop_h, shop_depth) if (dir_bit == DIR_N or dir_bit == DIR_S) else Vector3(shop_depth, shop_h, 13.2)
+	MeshBuilder.add_static_box(
+		_geometry_root, "StorefrontBody_%d_%d_%d" % [gx, gz, dir_bit],
+		size_world, _mat_brick, center + local_pos + Vector3(0.0, shop_h * 0.5, 0.0), Vector3.ZERO, 1
+	)
+
+	var facade := Node3D.new()
+	facade.position = local_pos
+	facade.rotation_degrees.y = rot_y
+	vis.add_child(facade)
+
+	# Dark shop windows + diagonal wooden barricade planks across them
+	var front_z: float = shop_depth * 0.5 + 0.04
+	var win_mesh := MeshBuilder.create_faceted_box(Vector3(3.2, 2.0, 0.08))
+	var plank_mesh := MeshBuilder.create_faceted_box(Vector3(3.5, 0.24, 0.12))
+	for wx in [-3.4, 3.4]:
+		MeshBuilder.add_mesh_part(facade, "ShopWin_%d" % int(wx), win_mesh, _mat_window_dark, Vector3(wx, 1.75, front_z), Vector3.ZERO, false)
+		MeshBuilder.add_mesh_part(facade, "PlankA_%d" % int(wx), plank_mesh, _mat_wood_board, Vector3(wx, 1.35, front_z + 0.06), Vector3(0.0, 0.0, 8.0))
+		MeshBuilder.add_mesh_part(facade, "PlankB_%d" % int(wx), plank_mesh, _mat_wood_board, Vector3(wx, 2.15, front_z + 0.06), Vector3(0.0, 0.0, -6.0))
+
+	# Recessed dark entry doorway
+	MeshBuilder.add_mesh_part(facade, "ShopDoor", MeshBuilder.create_faceted_box(Vector3(1.8, 2.4, 0.12)), _mat_window_dark, Vector3(0.0, 1.2, front_z), Vector3.ZERO, false)
+	# Sloped storefront awning canopy
+	MeshBuilder.add_mesh_part(facade, "Awning", MeshBuilder.create_faceted_box(Vector3(11.6, 0.18, 2.1)), _mat_corrugated, Vector3(0.0, 3.35, front_z + 0.9), Vector3(16.0, 0.0, 0.0))
+	# Broken glowing neon shop sign bar
+	var neon_mat: StandardMaterial3D = _mat_neon_pink if ((gx + gz) % 2 == 0) else _mat_neon_cyan
+	MeshBuilder.add_mesh_part(facade, "NeonBack", MeshBuilder.create_faceted_box(Vector3(5.6, 0.65, 0.18)), _mat_dark_metal, Vector3(0.0, 4.35, front_z + 0.08))
+	MeshBuilder.add_mesh_part(facade, "NeonTube", MeshBuilder.create_faceted_box(Vector3(4.9, 0.24, 0.10)), neon_mat, Vector3(0.0, 4.35, front_z + 0.20), Vector3(0.0, 0.0, 3.0), false)
+
+	var sign_light := OmniLight3D.new()
+	sign_light.position = Vector3(0.0, 3.9, front_z + 1.4)
+	sign_light.light_color = Color(1.0, 0.36, 0.52) if neon_mat == _mat_neon_pink else Color(0.32, 0.90, 1.0)
+	sign_light.light_energy = 1.6
+	sign_light.omni_range = 11.0
+	sign_light.omni_attenuation = 1.4
+	sign_light.shadow_enabled = false
+	facade.add_child(sign_light)
+
+
+func _build_tile_gas_station(gx: int, gz: int, center: Vector3, mask: int) -> void:
+	var vis := _make_tile_visual_node("GasStation_%d_%d" % [gx, gz], center)
+	# Concrete forecourt pad
+	MeshBuilder.add_mesh_part(vis, "ForecourtPad", MeshBuilder.create_faceted_box(Vector3(13.4, 0.03, 13.4)), _mat_sidewalk, Vector3(0.0, 0.015, 0.0), Vector3.ZERO, false)
+
+	# Low perimeter fencing/kiosk walls only on closed edges (keeps forecourt spacious for kiting)
+	_build_closed_edge_structures(gx, gz, center, mask, 2.0, false)
+
+	# Tall steel Gas Station Fuel Canopy on 4 slim structural columns (easy to kite around!)
+	var canopy_h: float = 4.55
+	MeshBuilder.add_mesh_part(vis, "CanopyRoof", MeshBuilder.create_faceted_box(Vector3(7.8, 0.65, 6.2)), _mat_steel, Vector3(0.0, canopy_h, 0.0))
+	MeshBuilder.add_mesh_part(vis, "CanopyTrim", MeshBuilder.create_faceted_box(Vector3(8.0, 0.20, 6.4)), _mat_hazard, Vector3(0.0, canopy_h - 0.12, 0.0))
+	# Glowing canopy underside fluorescent lights
+	MeshBuilder.add_mesh_part(vis, "CanopyTube1", MeshBuilder.create_faceted_box(Vector3(4.8, 0.08, 0.28)), _mat_lamp_sodium, Vector3(0.0, canopy_h - 0.36, -1.2), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(vis, "CanopyTube2", MeshBuilder.create_faceted_box(Vector3(4.8, 0.08, 0.28)), _mat_lamp_sodium, Vector3(0.0, canopy_h - 0.36, 1.2), Vector3.ZERO, false)
+
+	var canopy_light := OmniLight3D.new()
+	canopy_light.position = Vector3(0.0, canopy_h - 0.7, 0.0)
+	canopy_light.light_color = Color(1.0, 0.86, 0.60)
+	canopy_light.light_energy = 2.4
+	canopy_light.omni_range = 16.0
+	canopy_light.omni_attenuation = 1.35
+	canopy_light.shadow_enabled = false
+	vis.add_child(canopy_light)
+
+	# 4 slim canopy support pillars + 2 ruined fuel pump islands
+	for px in [-2.7, 2.7]:
+		for pz in [-2.0, 2.0]:
+			MeshBuilder.add_static_box(
+				_geometry_root, "GasPillar_%d_%d_%d_%d" % [gx, gz, int(px * 10), int(pz * 10)],
+				Vector3(0.55, canopy_h, 0.55), _mat_dark_metal,
+				center + Vector3(px, canopy_h * 0.5, pz), Vector3.ZERO, 1
+			)
+
+	# Fuel pump islands (waist/chest high cover blocks)
+	for pump_x in [-2.7, 2.7]:
+		MeshBuilder.add_static_box(
+			_geometry_root, "FuelPump_%d_%d_%d" % [gx, gz, int(pump_x * 10)],
+			Vector3(0.95, 1.55, 1.65), _mat_car_rust,
+			center + Vector3(pump_x, 0.775, 0.0), Vector3.ZERO, 1
+		)
+		MeshBuilder.add_mesh_part(vis, "PumpTop_%d" % int(pump_x * 10), MeshBuilder.create_faceted_box(Vector3(1.02, 0.22, 1.72)), _mat_hazard, Vector3(pump_x, 1.62, 0.0))
+
+
+func _build_tile_dead_end(gx: int, gz: int, center: Vector3, mask: int) -> void:
+	var vis := _make_tile_visual_node("DeadEnd_%d_%d" % [gx, gz], center)
+	MeshBuilder.add_mesh_part(vis, "CrackedLot", MeshBuilder.create_faceted_box(Vector3(13.6, 0.02, 13.6)), _mat_alley_floor, Vector3(0.0, 0.012, 0.0), Vector3.ZERO, false)
+
+	# Heavy collapsed walls & hazard blockades on all closed edges
+	_build_closed_edge_structures(gx, gz, center, mask, 3.2, true)
+
+	# Collapsed road jersey barrier + rubble pile + red warning flasher opposite the open entrance
+	var rubble_off := Vector3.ZERO
+	var yaw: float = 0.0
+	if (mask & DIR_N) != 0:
+		rubble_off = Vector3(0.0, 0.0, 2.6)
+		yaw = 0.0
+	elif (mask & DIR_S) != 0:
+		rubble_off = Vector3(0.0, 0.0, -2.6)
+		yaw = 180.0
+	elif (mask & DIR_W) != 0:
+		rubble_off = Vector3(2.6, 0.0, 0.0)
+		yaw = -90.0
+	else:
+		rubble_off = Vector3(-2.6, 0.0, 0.0)
+		yaw = 90.0
+
+	MeshBuilder.add_static_box(
+		_geometry_root, "DeadEndBlockade_%d_%d" % [gx, gz],
+		Vector3(4.2, 1.25, 1.15), _mat_rubble,
+		center + rubble_off + Vector3(0.0, 0.625, 0.0), Vector3(0.0, yaw, 0.0), 1
+	)
+	var holder := Node3D.new()
+	holder.position = rubble_off
+	holder.rotation_degrees.y = yaw
+	vis.add_child(holder)
+	MeshBuilder.add_mesh_part(holder, "HazardBar", MeshBuilder.create_faceted_box(Vector3(4.3, 0.24, 0.72)), _mat_hazard, Vector3(0.0, 1.32, 0.0))
+	MeshBuilder.add_mesh_part(holder, "WarnRed", MeshBuilder.create_faceted_box(Vector3(0.32, 0.28, 0.32)), _mat_beacon_red, Vector3(0.0, 1.56, 0.0), Vector3.ZERO, false)
+
+
+func _build_closed_edge_structures(gx: int, gz: int, center: Vector3, mask: int, depth: float, tall_industrial: bool) -> void:
+	for dir_bit in [DIR_N, DIR_S, DIR_E, DIR_W]:
+		if (mask & dir_bit) == 0:
+			_build_single_closed_wall(gx, gz, center, dir_bit, depth, tall_industrial)
+
+
+func _build_single_closed_wall(gx: int, gz: int, center: Vector3, dir_bit: int, depth: float, tall_industrial: bool) -> void:
+	var h: float = _rng.randf_range(5.4, 7.6) if tall_industrial else _rng.randf_range(4.2, 6.4)
+	var offset_mag: float = TILE_SIZE * 0.5 - depth * 0.5
+	var pos: Vector3
+	var sz: Vector3
+	match dir_bit:
+		DIR_N:
+			pos = center + Vector3(0.0, h * 0.5, -offset_mag)
+			sz = Vector3(13.6, h, depth)
+		DIR_S:
+			pos = center + Vector3(0.0, h * 0.5, offset_mag)
+			sz = Vector3(13.6, h, depth)
+		DIR_W:
+			pos = center + Vector3(-offset_mag, h * 0.5, 0.0)
+			sz = Vector3(depth, h, 13.6)
+		_:
+			pos = center + Vector3(offset_mag, h * 0.5, 0.0)
+			sz = Vector3(depth, h, 13.6)
+
+	var mat: StandardMaterial3D = _mat_corrugated if tall_industrial else _pick_building_mat()
+	MeshBuilder.add_static_box(
+		_geometry_root, "Wall_%d_%d_%d" % [gx, gz, dir_bit],
+		sz, mat, pos, Vector3.ZERO, 1
+	)
+	# Visual rooftop parapet trim
+	MeshBuilder.add_mesh_part(
+		_visual_root, "Parapet_%d_%d_%d" % [gx, gz, dir_bit],
+		MeshBuilder.create_faceted_box(Vector3(sz.x + 0.2, 0.28, sz.z + 0.2)),
+		_mat_dark_metal, Vector3(pos.x, h + 0.14, pos.z)
+	)
+
+
+func _scatter_obstacles() -> void:
+	var player_spawn_world: Vector3 = get_cell_world_center(_player_spawn_cell.x, _player_spawn_cell.y)
+
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			var cell: Dictionary = _grid[gz][gx]
+			var center: Vector3 = get_cell_world_center(gx, gz)
+			var tile_type: TileType = cell["type"]
+			var is_artery: bool = bool(cell["is_artery"])
+
+			# Candidate local anchor offsets tailored per tile layout
+			var anchors: Array[Vector3] = []
+			match tile_type:
+				TileType.STRAIGHT_STREET:
+					if is_artery and _artery_axis == 0:
+						anchors = [Vector3(-3.2, 0.0, -4.4), Vector3(3.2, 0.0, 4.4)]
+					elif is_artery and _artery_axis == 1:
+						anchors = [Vector3(-4.4, 0.0, -3.2), Vector3(4.4, 0.0, 3.2)]
+					else:
+						anchors = [Vector3(-2.4, 0.0, -2.0), Vector3(2.4, 0.0, 2.2)]
+				TileType.INTERSECTION:
+					anchors = [Vector3(-3.2, 0.0, 2.8), Vector3(3.2, 0.0, -2.8)]
+				TileType.ALLEYWAY:
+					anchors = [Vector3(-1.4, 0.0, -3.4), Vector3(1.4, 0.0, 3.4)]
+				TileType.ABANDONED_STOREFRONT:
+					anchors = [Vector3(-2.4, 0.0, 1.8), Vector3(2.8, 0.0, -1.6)]
+				TileType.GAS_STATION:
+					anchors = [Vector3(0.0, 0.0, -4.4), Vector3(0.0, 0.0, 4.4)]
+				TileType.DEAD_END:
+					anchors = [Vector3(-2.2, 0.0, -0.5), Vector3(2.2, 0.0, 0.8)]
+
+			for a_idx in range(anchors.size()):
+				if _rng.randf() > 0.62:
+					continue
+				var world_pos: Vector3 = center + anchors[a_idx] + Vector3(_rng.randf_range(-0.45, 0.45), 0.0, _rng.randf_range(-0.45, 0.45))
+
+				# Never block the Main Road Artery lane so the Extraction Bus drives cleanly!
+				if _is_inside_bus_corridor(world_pos):
+					continue
+				# Keep clear around Player Spawn and Extraction Beacon
+				if world_pos.distance_to(player_spawn_world) < 4.2:
+					continue
+				if world_pos.distance_to(_beacon_pos) < 3.8:
+					continue
+
+				var yaw_deg: float = _rng.randf_range(-35.0, 35.0) + (90.0 if _rng.randf() > 0.5 else 0.0)
+				var roll: float = _rng.randf()
+				var obs_tag: String = "%d_%d_%d" % [gx, gz, a_idx]
+				if roll < 0.34:
+					_spawn_burned_out_car(obs_tag, world_pos, yaw_deg)
+				elif roll < 0.66:
+					_spawn_concrete_barrier(obs_tag, world_pos, yaw_deg)
+				else:
+					_spawn_wood_barricade(obs_tag, world_pos, yaw_deg)
+
+
+func _spawn_burned_out_car(tag: String, pos: Vector3, yaw_deg: float) -> void:
+	# Low-poly charred/rusted sedan wreck providing solid cover and LOS break
+	MeshBuilder.add_static_box(
+		_geometry_root, "CarHull_%s" % tag,
+		Vector3(1.85, 1.15, 3.85), _mat_car_rust if _rng.randf() > 0.45 else _mat_car_char,
+		pos + Vector3(0.0, 0.58, 0.0), Vector3(0.0, yaw_deg, 0.0), 1
+	)
+	var car_vis := Node3D.new()
+	car_vis.position = pos
+	car_vis.rotation_degrees.y = yaw_deg
+	_visual_root.add_child(car_vis)
+	MeshBuilder.add_mesh_part(car_vis, "Cabin", MeshBuilder.create_faceted_box(Vector3(1.62, 0.65, 1.95)), _mat_car_char, Vector3(0.0, 1.38, -0.15))
+	MeshBuilder.add_mesh_part(car_vis, "Windshield", MeshBuilder.create_faceted_box(Vector3(1.52, 0.44, 0.08)), _mat_window_dark, Vector3(0.0, 1.38, 0.84), Vector3(-16.0, 0.0, 0.0), false)
+	var wheel_m := MeshBuilder.create_faceted_cylinder(0.32, 0.32, 0.22, 8)
+	for wx in [-0.90, 0.90]:
+		for wz in [-1.18, 1.18]:
+			MeshBuilder.add_mesh_part(car_vis, "Wheel_%d_%d" % [int(wx * 10), int(wz * 10)], wheel_m, _mat_dark_metal, Vector3(wx, 0.32, wz), Vector3(0.0, 0.0, 90.0))
+
+
+func _spawn_concrete_barrier(tag: String, pos: Vector3, yaw_deg: float) -> void:
+	MeshBuilder.add_static_box(
+		_geometry_root, "Barrier_%s" % tag,
+		Vector3(2.8, 1.05, 0.72), _mat_concrete,
+		pos + Vector3(0.0, 0.525, 0.0), Vector3(0.0, yaw_deg, 0.0), 1
+	)
+	var vis := Node3D.new()
+	vis.position = pos
+	vis.rotation_degrees.y = yaw_deg
+	_visual_root.add_child(vis)
+	MeshBuilder.add_mesh_part(vis, "TopStripe", MeshBuilder.create_faceted_box(Vector3(2.84, 0.16, 0.48)), _mat_hazard, Vector3(0.0, 1.08, 0.0), Vector3.ZERO, false)
+
+
+func _spawn_wood_barricade(tag: String, pos: Vector3, yaw_deg: float) -> void:
+	MeshBuilder.add_static_box(
+		_geometry_root, "Barricade_%s" % tag,
+		Vector3(2.4, 1.35, 0.65), _mat_wood_board,
+		pos + Vector3(0.0, 0.675, 0.0), Vector3(0.0, yaw_deg, 0.0), 1
+	)
+	var vis := Node3D.new()
+	vis.position = pos
+	vis.rotation_degrees.y = yaw_deg
+	_visual_root.add_child(vis)
+	MeshBuilder.add_mesh_part(vis, "CrossBeam", MeshBuilder.create_faceted_box(Vector3(2.55, 0.22, 0.76)), _mat_dark_metal, Vector3(0.0, 0.96, 0.0), Vector3(0.0, 0.0, 6.0))
+
+
+func _register_tile_spawn_anchors(gx: int, gz: int, center: Vector3, tile_type: TileType, mask: int, is_artery: bool) -> void:
+	var local_spots: Array[Vector3] = []
+	match tile_type:
+		TileType.ALLEYWAY:
+			local_spots = [Vector3(0.0, 0.1, -2.5), Vector3(0.0, 0.1, 2.5)]
+		TileType.DEAD_END:
+			local_spots = [Vector3(-1.8, 0.1, 0.0), Vector3(1.8, 0.1, 0.0)]
+		TileType.ABANDONED_STOREFRONT:
+			local_spots = [Vector3(-2.6, 0.1, 0.0), Vector3(2.6, 0.1, 0.0)]
+		TileType.GAS_STATION:
+			local_spots = [Vector3(-4.2, 0.1, -3.2), Vector3(4.2, 0.1, 3.2)]
+		TileType.INTERSECTION:
+			local_spots = [Vector3(-2.4, 0.1, -2.4), Vector3(2.4, 0.1, 2.4)]
+		_:
+			local_spots = [Vector3(0.0, 0.1, 0.0)]
+
+	# Pick 1–2 anchors per tile, keeping clear of closed walls
+	var chosen_count: int = mini(local_spots.size(), 2 if not is_artery else 1)
+	for i in range(chosen_count):
+		var local_p: Vector3 = local_spots[i]
+		# Keep safely inside open passage away from closed walls
+		if (mask & DIR_N) == 0 and local_p.z < -1.8:
+			local_p.z = -1.2
+		if (mask & DIR_S) == 0 and local_p.z > 1.8:
+			local_p.z = 1.2
+		if (mask & DIR_W) == 0 and local_p.x < -1.8:
+			local_p.x = -1.2
+		if (mask & DIR_E) == 0 and local_p.x > 1.8:
+			local_p.x = 1.2
+
+		var marker := Marker3D.new()
+		marker.name = "ZombieAnchor_%d_%d_%d" % [gx, gz, i]
+		marker.position = center + local_p
+		_spawn_root.add_child(marker)
+
+		var notifier := VisibleOnScreenNotifier3D.new()
+		notifier.name = "VisNotifier"
+		notifier.aabb = AABB(Vector3(-0.65, 0.0, -0.65), Vector3(1.3, 2.1, 1.3))
+		marker.add_child(notifier)
+
+		_spawn_anchors.append({
+			"marker": marker,
+			"notifier": notifier,
+			"cell": Vector2i(gx, gz),
+			"is_artery": is_artery,
+		})
+
+
+func _build_player_spawn() -> void:
+	_player_spawn = Marker3D.new()
+	_player_spawn.name = "DistrictPlayerSpawn"
+	var pos: Vector3 = get_cell_world_center(_player_spawn_cell.x, _player_spawn_cell.y)
+	_player_spawn.position = pos + Vector3(0.0, 0.18, 0.0)
+	# Face toward district center (0, 0, 0)
+	var to_center: Vector3 = Vector3(-pos.x, 0.0, -pos.z)
+	if to_center.length_squared() > 0.1:
+		var yaw: float = atan2(-to_center.x, -to_center.z)
+		_player_spawn.rotation = Vector3(0.0, yaw, 0.0)
+	add_child(_player_spawn)
+
+
+func _build_extraction_beacon() -> void:
+	_beacon_root = Node3D.new()
+	_beacon_root.name = "ExtractionBeacon"
+	_beacon_root.position = _beacon_pos
+	_visual_root.add_child(_beacon_root)
+
+	# Solid base console inside navmesh geometry so zombies route cleanly around the beacon
+	MeshBuilder.add_static_box(
+		_geometry_root, "BeaconPedestal",
+		Vector3(1.25, 1.2, 1.25), _mat_steel,
+		_beacon_pos + Vector3(0.0, 0.6, 0.0), Vector3.ZERO, 1
+	)
+
+	# Tall radio mast + rotating radar ring + glowing beacon emitter
+	MeshBuilder.add_mesh_part(_beacon_root, "HazardBase", MeshBuilder.create_faceted_box(Vector3(1.42, 0.18, 1.42)), _mat_hazard, Vector3(0.0, 0.12, 0.0))
+	MeshBuilder.add_mesh_part(_beacon_root, "ConsoleScreen", MeshBuilder.create_faceted_box(Vector3(0.75, 0.42, 0.08)), _mat_beacon_cyan, Vector3(0.0, 0.96, 0.65), Vector3(-18.0, 0.0, 0.0), false)
+	MeshBuilder.add_mesh_part(_beacon_root, "MastPole", MeshBuilder.create_faceted_cylinder(0.10, 0.16, 4.6, 8), _mat_dark_metal, Vector3(0.0, 3.4, 0.0))
+
+	_beacon_ring = Node3D.new()
+	_beacon_ring.name = "RadarSpinner"
+	_beacon_ring.position = Vector3(0.0, 5.1, 0.0)
+	_beacon_root.add_child(_beacon_ring)
+	MeshBuilder.add_mesh_part(_beacon_ring, "DishArm", MeshBuilder.create_faceted_box(Vector3(1.65, 0.14, 0.16)), _mat_steel, Vector3.ZERO)
+	MeshBuilder.add_mesh_part(_beacon_ring, "DishPlate", MeshBuilder.create_faceted_box(Vector3(0.18, 0.65, 0.95)), _mat_concrete, Vector3(0.82, 0.0, 0.0))
+
+	_beacon_orb = MeshBuilder.add_mesh_part(_beacon_root, "BeaconOrb", MeshBuilder.create_faceted_sphere(0.32, 8, 5), _mat_beacon_cyan, Vector3(0.0, 5.85, 0.0), Vector3.ZERO, false)
+
+	_beacon_light = OmniLight3D.new()
+	_beacon_light.name = "BeaconLight"
+	_beacon_light.position = Vector3(0.0, 6.0, 0.0)
+	_beacon_light.light_color = Color(0.24, 0.90, 1.0)
+	_beacon_light.light_energy = 2.4
+	_beacon_light.omni_range = 18.0
+	_beacon_light.omni_attenuation = 1.25
+	_beacon_light.shadow_enabled = false
+	_beacon_root.add_child(_beacon_light)
+
+
+func _build_supply_crates() -> void:
+	_supply_crates.clear()
+	var crate_cells: Array[Vector2i] = []
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			var c := Vector2i(gx, gz)
+			if bool(_grid[gz][gx]["is_artery"]) or c == _player_spawn_cell or c == _beacon_cell:
+				continue
+			var t: TileType = _grid[gz][gx]["type"]
+			if t == TileType.DEAD_END or t == TileType.ABANDONED_STOREFRONT or t == TileType.GAS_STATION or t == TileType.ALLEYWAY:
+				crate_cells.append(c)
+
+	# Deterministically shuffle and spawn up to 4 field supply crates
+	for i in range(crate_cells.size() - 1, 0, -1):
+		var j: int = _rng.randi() % (i + 1)
+		var tmp: Vector2i = crate_cells[i]
+		crate_cells[i] = crate_cells[j]
+		crate_cells[j] = tmp
+
+	var count: int = mini(4, crate_cells.size())
+	for idx in range(count):
+		var c: Vector2i = crate_cells[idx]
+		var pos: Vector3 = get_cell_world_center(c.x, c.y) + Vector3(_rng.randf_range(-1.4, 1.4), 0.0, _rng.randf_range(-1.4, 1.4))
+		if _is_inside_bus_corridor(pos):
+			continue
+
+		var crate_node := Node3D.new()
+		crate_node.name = "SupplyCrate_%d" % idx
+		crate_node.position = pos
+		crate_node.rotation_degrees.y = _rng.randf_range(-30.0, 30.0)
+		_visual_root.add_child(crate_node)
+
+		MeshBuilder.add_mesh_part(crate_node, "CrateBase", MeshBuilder.create_faceted_box(Vector3(1.15, 0.62, 0.72)), _mat_steel, Vector3(0.0, 0.31, 0.0))
+		var lid := Node3D.new()
+		lid.name = "CrateLid"
+		lid.position = Vector3(0.0, 0.66, 0.0)
+		crate_node.add_child(lid)
+		MeshBuilder.add_mesh_part(lid, "LidMesh", MeshBuilder.create_faceted_box(Vector3(1.20, 0.14, 0.76)), _mat_dark_metal, Vector3.ZERO)
+		var glow := MeshBuilder.add_mesh_part(crate_node, "SupplyStrip", MeshBuilder.create_faceted_box(Vector3(0.95, 0.10, 0.78)), _mat_crate_glow, Vector3(0.0, 0.56, 0.0), Vector3.ZERO, false)
+
+		var light := OmniLight3D.new()
+		light.position = Vector3(0.0, 1.15, 0.0)
+		light.light_color = Color(0.32, 0.95, 0.54)
+		light.light_energy = 1.25
+		light.omni_range = 6.5
+		light.omni_attenuation = 1.5
+		light.shadow_enabled = false
+		crate_node.add_child(light)
+
+		_supply_crates.append({
+			"node": crate_node,
+			"lid": lid,
+			"glow": glow,
+			"light": light,
+			"pos": pos,
+			"looted": false,
+		})
+
+
+func _add_streetlamp(parent: Node3D, local_pos: Vector3, with_light: bool) -> void:
+	var lamp := Node3D.new()
+	lamp.position = local_pos
+	parent.add_child(lamp)
+	MeshBuilder.add_mesh_part(lamp, "Pole", MeshBuilder.create_faceted_cylinder(0.10, 0.15, 5.8, 6), _mat_dark_metal, Vector3(0.0, 2.9, 0.0))
+	MeshBuilder.add_mesh_part(lamp, "Arm", MeshBuilder.create_faceted_box(Vector3(1.2, 0.12, 0.12)), _mat_dark_metal, Vector3(0.55, 5.75, 0.0))
+	MeshBuilder.add_mesh_part(lamp, "Bulb", MeshBuilder.create_faceted_box(Vector3(0.45, 0.10, 0.24)), _mat_lamp_sodium, Vector3(1.05, 5.65, 0.0), Vector3.ZERO, false)
+
+	if with_light:
+		var omni := OmniLight3D.new()
+		omni.position = Vector3(1.05, 5.2, 0.0)
+		omni.light_color = Color(1.0, 0.80, 0.48)
+		omni.light_energy = 2.0
+		omni.omni_range = 15.5
+		omni.omni_attenuation = 1.4
+		omni.shadow_enabled = false
+		lamp.add_child(omni)
+
+
+func _bake_navigation() -> void:
+	var nav_mesh := NavigationMesh.new()
+	nav_mesh.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
+	nav_mesh.geometry_source_geometry_mode = NavigationMesh.SOURCE_GEOMETRY_ROOT_NODE_CHILDREN
+	nav_mesh.geometry_collision_mask = 1
+	nav_mesh.agent_radius = 0.60
+	nav_mesh.agent_height = 2.0
+	nav_mesh.agent_max_climb = 0.25
+	nav_mesh.agent_max_slope = 35.0
+	nav_mesh.cell_size = 0.30
+	nav_mesh.cell_height = 0.25
+
+	_nav_region.navigation_mesh = nav_mesh
+	_nav_region.bake_navigation_mesh(false)
+
+
+func _make_tile_visual_node(node_name: String, center: Vector3) -> Node3D:
+	var n := Node3D.new()
+	n.name = node_name
+	n.position = center
+	_visual_root.add_child(n)
+	return n
+
+
+func _pick_building_mat() -> StandardMaterial3D:
+	var idx: int = _rng.randi() % 3
+	if idx == 0:
+		return _mat_building_a
+	elif idx == 1:
+		return _mat_building_b
+	return _mat_building_c
+
+
+func _is_inside_bus_corridor(world_pos: Vector3) -> bool:
+	var artery_center_coord: float = (float(_artery_index) - float(GRID_SIZE - 1) * 0.5) * TILE_SIZE
+	if _artery_axis == 0:
+		return absf(world_pos.z - artery_center_coord) < BUS_LANE_CLEARANCE
+	return absf(world_pos.x - artery_center_coord) < BUS_LANE_CLEARANCE
+
+
+func _connect_cells(a: Vector2i, b: Vector2i) -> void:
+	var dx: int = b.x - a.x
+	var dz: int = b.y - a.y
+	if dx == 1 and dz == 0:
+		_grid[a.y][a.x]["mask"] |= DIR_E
+		_grid[b.y][b.x]["mask"] |= DIR_W
+	elif dx == -1 and dz == 0:
+		_grid[a.y][a.x]["mask"] |= DIR_W
+		_grid[b.y][b.x]["mask"] |= DIR_E
+	elif dz == 1 and dx == 0:
+		_grid[a.y][a.x]["mask"] |= DIR_S
+		_grid[b.y][b.x]["mask"] |= DIR_N
+	elif dz == -1 and dx == 0:
+		_grid[a.y][a.x]["mask"] |= DIR_N
+		_grid[b.y][b.x]["mask"] |= DIR_S
+
+
+func _are_connected(a: Vector2i, b: Vector2i) -> bool:
+	var dx: int = b.x - a.x
+	var dz: int = b.y - a.y
+	var mask_a: int = int(_grid[a.y][a.x]["mask"])
+	if dx == 1 and dz == 0:
+		return (mask_a & DIR_E) != 0
+	if dx == -1 and dz == 0:
+		return (mask_a & DIR_W) != 0
+	if dz == 1 and dx == 0:
+		return (mask_a & DIR_S) != 0
+	if dz == -1 and dx == 0:
+		return (mask_a & DIR_N) != 0
+	return false
+
+
+func _get_unvisited_neighbors(cell: Vector2i, visited: Dictionary) -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+		var nb: Vector2i = cell + d
+		if nb.x >= 0 and nb.x < GRID_SIZE and nb.y >= 0 and nb.y < GRID_SIZE:
+			if not visited.has(nb):
+				result.append(nb)
+	return result
+
+
+func _count_bits(mask: int) -> int:
+	var count: int = 0
+	var v: int = mask
+	while v > 0:
+		count += v & 1
+		v >>= 1
+	return count

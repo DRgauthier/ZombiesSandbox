@@ -1,13 +1,16 @@
 class_name GameHUD
 extends CanvasLayer
 
-## Programmatic Milestone 2 HUD, Hub Overlay, Interaction Prompts, Pause Menu, and Game Over screen.
+## Programmatic Milestone 3 HUD, Hub Overlay, Deployment Transition Screen,
+## 3D-Projected Extraction Waypoints, Dynamic Threat Meter, Extraction Hold Bar,
+## Interaction Prompts, Pause Menu, and Victory/Failure Debrief Screen.
 ## Built entirely in GDScript with zero external UI assets.
 
 signal resume_requested()
 signal save_data_requested()
 signal return_to_hub_requested()
 signal debug_add_scraps_requested()
+signal debug_summon_bus_requested()
 signal quit_requested()
 
 enum HUDMode {
@@ -38,16 +41,36 @@ var _grenade_label: Label
 var _reload_bar: ProgressBar
 var _reload_hint_label: Label
 
-var _wave_label: Label
-var _remaining_label: Label
+var _objective_label: Label
+var _threat_label: Label
+var _threat_bar: ProgressBar
+var _threat_fill_style: StyleBoxFlat
 var _kills_label: Label
+var _backpack_label: Label
+var _seed_label: Label
 var _banner_label: Label
+
+# Extraction HUD controls (3D waypoints + interior hold progress)
+var _bus_waypoint_panel: PanelContainer
+var _bus_waypoint_label: Label
+var _beacon_waypoint_panel: PanelContainer
+var _beacon_waypoint_label: Label
+var _extraction_hold_panel: PanelContainer
+var _extraction_hold_label: Label
+var _extraction_hold_bar: ProgressBar
 
 # Hub HUD controls
 var _hub_scraps_label: Label
 var _hub_loadout_label: Label
 var _interact_prompt_panel: PanelContainer
 var _interact_prompt_label: Label
+
+# Deployment transition overlay
+var _deploy_overlay: ColorRect
+var _deploy_title_label: Label
+var _deploy_sector_label: Label
+var _deploy_loadout_label: Label
+var _deploy_status_label: Label
 
 # Pause menu controls
 var _pause_overlay: ColorRect
@@ -59,13 +82,17 @@ var _volume_slider: HSlider
 var _volume_value_label: Label
 var _btn_return_hub_pause: Button
 var _btn_debug_scraps_pause: Button
+var _btn_debug_bus_pause: Button
 
-# Game Over controls
+# Run Debrief / Game Over controls
 var _game_over_overlay: ColorRect
-var _summary_wave_label: Label
+var _debrief_title_label: Label
+var _summary_sector_label: Label
+var _summary_time_label: Label
 var _summary_kills_label: Label
 var _summary_headshots_label: Label
 var _summary_scraps_label: Label
+var _summary_balance_label: Label
 
 var _damage_flash_alpha: float = 0.0
 var _low_health_ratio: float = 1.0
@@ -78,7 +105,8 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build_ui()
 	set_pause_visible(false)
-	set_game_over_visible(false)
+	set_run_debrief_visible(false)
+	hide_deploy_transition()
 	set_mode(HUDMode.HUB)
 	MetaProgression.progression_changed.connect(refresh_hub_profile)
 	refresh_hub_profile()
@@ -122,6 +150,9 @@ func set_mode(new_mode: HUDMode) -> void:
 		_low_health_ratio = 1.0
 		_damage_flash_alpha = 0.0
 		_headshot_toast.visible = false
+		_bus_waypoint_panel.visible = false
+		_beacon_waypoint_panel.visible = false
+		_extraction_hold_panel.visible = false
 		refresh_hub_profile()
 	else:
 		set_interaction_prompt("")
@@ -133,6 +164,30 @@ func set_modal_active(active: bool) -> void:
 	_modal_active = active
 	if active:
 		set_interaction_prompt("")
+	_update_reticle_visibility()
+
+
+func show_deploy_transition(sector_name: String, seed_value: int, loadout_summary: String, status_text: String, alpha: float = 1.0) -> void:
+	_deploy_overlay.visible = true
+	_deploy_overlay.modulate.a = clampf(alpha, 0.0, 1.0)
+	_deploy_sector_label.text = "%s   |   SEED #%d" % [sector_name, seed_value]
+	_deploy_loadout_label.text = "ACTIVE LOADOUT:  %s" % loadout_summary
+	_deploy_status_label.text = status_text
+	_update_reticle_visibility()
+
+
+func update_deploy_transition_alpha(alpha: float, status_text: String = "") -> void:
+	if _deploy_overlay == null:
+		return
+	_deploy_overlay.modulate.a = clampf(alpha, 0.0, 1.0)
+	if not status_text.is_empty():
+		_deploy_status_label.text = status_text
+
+
+func hide_deploy_transition() -> void:
+	if _deploy_overlay != null:
+		_deploy_overlay.visible = false
+		_deploy_overlay.modulate.a = 0.0
 	_update_reticle_visibility()
 
 
@@ -152,7 +207,8 @@ func refresh_hub_profile() -> void:
 func set_interaction_prompt(prompt_text: String) -> void:
 	if _interact_prompt_panel == null:
 		return
-	var show_prompt: bool = (not prompt_text.is_empty()) and _mode == HUDMode.HUB and (not _modal_active) and (not _pause_overlay.visible)
+	var blocked: bool = _modal_active or _pause_overlay.visible or _game_over_overlay.visible or _deploy_overlay.visible
+	var show_prompt: bool = (not prompt_text.is_empty()) and (not blocked)
 	_interact_prompt_panel.visible = show_prompt
 	if show_prompt:
 		_interact_prompt_label.text = prompt_text
@@ -234,10 +290,124 @@ func update_reload_progress(is_reloading: bool, progress: float) -> void:
 		_reload_hint_label.visible = true
 
 
+func update_zone_telemetry(
+	objective_text: String,
+	objective_color: Color,
+	threat_ratio: float,
+	threat_label: String,
+	active_hostiles: int
+) -> void:
+	_objective_label.text = objective_text
+	_objective_label.add_theme_color_override("font_color", objective_color)
+	_threat_label.text = "THREAT: %s   |   HOSTILES: %d" % [threat_label, active_hostiles]
+	_threat_bar.value = clampf(threat_ratio * 100.0, 0.0, 100.0)
+
+	if threat_ratio < 0.25:
+		_threat_fill_style.bg_color = Color(0.28, 0.84, 0.58)
+	elif threat_ratio < 0.55:
+		_threat_fill_style.bg_color = Color(0.96, 0.76, 0.20)
+	elif threat_ratio < 0.85:
+		_threat_fill_style.bg_color = Color(0.96, 0.44, 0.16)
+	else:
+		_threat_fill_style.bg_color = Color(0.94, 0.18, 0.18)
+
+
+func update_run_stats(kills: int, headshots: int, backpack_scraps: int, district_name: String, zone_seed: int) -> void:
+	_kills_label.text = "KILLS: %d   |   HEADSHOTS: %d" % [kills, headshots]
+	_backpack_label.text = "BACKPACK LOOT: %d SCRAPS (1.5x EVAC)" % backpack_scraps
+	_seed_label.text = "%s  |  #%d" % [district_name, zone_seed]
+
+
+## Backward-compatible wave stats updater (kept for TestArena fallback)
 func update_wave_stats(wave_number: int, zombies_remaining: int, total_kills: int, headshots: int) -> void:
-	_wave_label.text = "WAVE %d" % maxi(wave_number, 1)
-	_remaining_label.text = "ZOMBIES LEFT: %d" % zombies_remaining
+	update_zone_telemetry("WAVE %d" % maxi(wave_number, 1), Color(0.95, 0.30, 0.22), 0.3, "ACTIVE", zombies_remaining)
 	_kills_label.text = "KILLS: %d   |   HEADSHOTS: %d" % [total_kills, headshots]
+
+
+func update_extraction_hold(is_inside: bool, progress: float, seconds_left: float) -> void:
+	if _extraction_hold_panel == null:
+		return
+	var show_bar: bool = (_mode == HUDMode.COMBAT) and (is_inside or progress > 0.02) and (not _game_over_overlay.visible)
+	_extraction_hold_panel.visible = show_bar
+	if show_bar:
+		_extraction_hold_bar.value = clampf(progress * 100.0, 0.0, 100.0)
+		if is_inside:
+			_extraction_hold_label.text = "EXTRACTING — HOLD INSIDE BUS (%.1fs)" % maxf(seconds_left, 0.0)
+			_extraction_hold_label.add_theme_color_override("font_color", Color(0.38, 1.0, 0.64))
+		else:
+			_extraction_hold_label.text = "RETURN INSIDE BUS TO EXTRACT"
+			_extraction_hold_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.26))
+
+
+func update_bus_waypoint(camera: Camera3D, world_pos: Vector3, active: bool, title: String) -> void:
+	_project_waypoint(_bus_waypoint_panel, _bus_waypoint_label, camera, world_pos, active, title)
+
+
+func update_beacon_waypoint(camera: Camera3D, world_pos: Vector3, active: bool, title: String) -> void:
+	_project_waypoint(_beacon_waypoint_panel, _beacon_waypoint_label, camera, world_pos, active, title)
+
+
+func _project_waypoint(
+	panel: PanelContainer,
+	lbl: Label,
+	camera: Camera3D,
+	world_pos: Vector3,
+	active: bool,
+	title: String
+) -> void:
+	if panel == null:
+		return
+	var blocked: bool = (_mode != HUDMode.COMBAT) or _pause_overlay.visible or _game_over_overlay.visible or _deploy_overlay.visible
+	if not active or blocked or camera == null or not is_instance_valid(camera):
+		panel.visible = false
+		return
+
+	var vp_size: Vector2 = get_viewport().get_visible_rect().size
+	if vp_size.x < 10.0 or vp_size.y < 10.0:
+		panel.visible = false
+		return
+
+	var dist_m: int = int(round(camera.global_position.distance_to(world_pos)))
+	var local_cam_pos: Vector3 = camera.to_local(world_pos)
+	var is_behind: bool = local_cam_pos.z >= 0.0
+	var safe_world_pos: Vector3 = world_pos
+	if absf(local_cam_pos.z) < 0.12:
+		local_cam_pos.z = 0.12 if is_behind else -0.12
+		safe_world_pos = camera.to_global(local_cam_pos)
+	var screen_pos: Vector2 = camera.unproject_position(safe_world_pos)
+	if is_behind:
+		# Flip projected coordinate across screen center so off-screen indicator points toward target
+		screen_pos = vp_size - screen_pos
+		if screen_pos.y < vp_size.y * 0.5:
+			screen_pos.y = vp_size.y - 54.0
+		else:
+			screen_pos.y = 54.0
+
+	var pad_x: float = 76.0
+	var pad_y: float = 64.0
+	var off_screen: bool = is_behind or screen_pos.x < pad_x or screen_pos.x > vp_size.x - pad_x or screen_pos.y < pad_y or screen_pos.y > vp_size.y - pad_y
+	var clamped := Vector2(
+		clampf(screen_pos.x, pad_x, vp_size.x - pad_x),
+		clampf(screen_pos.y, pad_y, vp_size.y - pad_y)
+	)
+
+	var arrow: String = ""
+	if off_screen:
+		if clamped.x <= pad_x + 2.0:
+			arrow = "< "
+		elif clamped.x >= vp_size.x - pad_x - 2.0:
+			arrow = " >"
+		elif clamped.y <= pad_y + 2.0:
+			arrow = "^ "
+		else:
+			arrow = "v "
+
+	lbl.text = "%s%s\n%dm" % [arrow, title, dist_m]
+	panel.visible = true
+	var half_sz: Vector2 = panel.size * 0.5
+	if half_sz.x < 20.0:
+		half_sz = Vector2(58.0, 24.0)
+	panel.position = clamped - half_sz
 
 
 func show_banner(text: String, duration: float = 2.4, color: Color = Color(0.98, 0.84, 0.36)) -> void:
@@ -257,27 +427,78 @@ func set_pause_visible(show_pause: bool) -> void:
 	_update_reticle_visibility()
 
 
+func set_run_debrief_visible(show_debrief: bool, data: Dictionary = {}) -> void:
+	_game_over_overlay.visible = show_debrief
+	if show_debrief:
+		_bus_waypoint_panel.visible = false
+		_beacon_waypoint_panel.visible = false
+		_extraction_hold_panel.visible = false
+		set_interaction_prompt("")
+
+		var extracted: bool = bool(data.get("extracted", false))
+		var reason: String = String(data.get("reason", "OVERRUN"))
+		var sector: String = String(data.get("district_name", "QUARANTINE SECTOR"))
+		var seed_val: int = int(data.get("zone_seed", 0))
+		var survival_sec: float = float(data.get("survival_seconds", 0.0))
+		var kills: int = int(data.get("kills", 0))
+		var headshots: int = int(data.get("headshots", 0))
+		var base_scraps: int = int(data.get("base_scraps", 0))
+		var banked_scraps: int = int(data.get("banked_scraps", 0))
+		var lost_scraps: int = int(data.get("lost_scraps", 0))
+		var mult: float = float(data.get("multiplier", 1.5))
+		var total_balance: int = int(data.get("total_scraps", MetaProgression.skull_scraps))
+		var saved_ok: bool = bool(data.get("saved_to_disk", true))
+
+		var mins: int = int(floor(survival_sec / 60.0))
+		var secs: int = int(floor(fmod(survival_sec, 60.0)))
+		var hs_pct: int = int(round(float(headshots) / float(maxi(kills, 1)) * 100.0)) if kills > 0 else 0
+
+		if extracted:
+			_game_over_overlay.color = Color(0.03, 0.14, 0.08, 0.88)
+			_debrief_title_label.text = "EXTRACTED — SAFE RETURN"
+			_debrief_title_label.add_theme_color_override("font_color", Color(0.32, 0.96, 0.56))
+			_summary_scraps_label.text = "BACKPACK %d  x  %.1fx EVAC BONUS  =  +%d SCRAPS" % [base_scraps, mult, banked_scraps]
+			_summary_scraps_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.30))
+			_summary_balance_label.text = "HUB BALANCE: %d SKULL SCRAPS   [%s]" % [total_balance, "SAVED TO DISK" if saved_ok else "IN MEMORY"]
+			_summary_balance_label.add_theme_color_override("font_color", Color(0.56, 0.94, 0.72))
+		else:
+			_game_over_overlay.color = Color(0.16, 0.03, 0.03, 0.88)
+			_debrief_title_label.text = "EXTRACTION MISSED — BUS DEPARTED" if reason == "MISSED_BUS" else "YOU WERE OVERRUN"
+			_debrief_title_label.add_theme_color_override("font_color", Color(0.98, 0.28, 0.22))
+			_summary_scraps_label.text = "BACKPACK LOOT LOST: %d SCRAPS  (Extract via Bus to bank 1.5x)" % lost_scraps
+			_summary_scraps_label.add_theme_color_override("font_color", Color(0.96, 0.44, 0.36))
+			_summary_balance_label.text = "HUB BALANCE: %d SCRAPS   |   BASE META-UPGRADES PRESERVED" % total_balance
+			_summary_balance_label.add_theme_color_override("font_color", Color(0.84, 0.86, 0.90))
+
+		_summary_sector_label.text = "SECTOR:  %s   (SEED #%d)" % [sector, seed_val]
+		_summary_time_label.text = "TIME SURVIVED:  %02d:%02d" % [mins, secs]
+		_summary_kills_label.text = "TOTAL KILLS:  %d" % kills
+		_summary_headshots_label.text = "HEADSHOTS:  %d (%d%%)" % [headshots, hs_pct]
+
+	_update_reticle_visibility()
+
+
 func set_game_over_visible(
 	show_over: bool,
-	wave_reached: int = 1,
-	waves_cleared: int = 0,
+	_wave_reached: int = 1,
+	_waves_cleared: int = 0,
 	kills: int = 0,
 	headshots: int = 0,
 	scraps_earned: int = 0,
 	total_scraps: int = 0
 ) -> void:
-	_game_over_overlay.visible = show_over
-	_update_reticle_visibility()
-	if show_over:
-		_summary_wave_label.text = "WAVE REACHED:  %d   (CLEARED: %d)" % [maxi(wave_reached, 1), maxi(waves_cleared, 0)]
-		_summary_kills_label.text = "TOTAL KILLS:  %d" % kills
-		var hs_pct: int = int(round(float(headshots) / float(maxi(kills, 1)) * 100.0)) if kills > 0 else 0
-		_summary_headshots_label.text = "HEADSHOTS:  %d (%d%%)" % [headshots, hs_pct]
-		_summary_scraps_label.text = "SKULL SCRAPS EARNED:  +%d   (BALANCE: %d)" % [scraps_earned, total_scraps]
+	set_run_debrief_visible(show_over, {
+		"extracted": false,
+		"reason": "OVERRUN",
+		"kills": kills,
+		"headshots": headshots,
+		"lost_scraps": scraps_earned,
+		"total_scraps": total_scraps,
+	})
 
 
 func _update_reticle_visibility() -> void:
-	var blocked: bool = _pause_overlay.visible or _game_over_overlay.visible or _modal_active
+	var blocked: bool = _pause_overlay.visible or _game_over_overlay.visible or _modal_active or _deploy_overlay.visible
 	_crosshair.visible = (_mode == HUDMode.COMBAT) and (not blocked)
 	_hub_center_dot.visible = (_mode == HUDMode.HUB) and (not blocked)
 
@@ -289,10 +510,12 @@ func _update_pause_context_buttons() -> void:
 		_pause_title_label.text = "HUB MENU"
 		_btn_return_hub_pause.visible = false
 		_btn_debug_scraps_pause.visible = true
+		_btn_debug_bus_pause.visible = false
 	else:
 		_pause_title_label.text = "PAUSED"
 		_btn_return_hub_pause.visible = true
 		_btn_debug_scraps_pause.visible = false
+		_btn_debug_bus_pause.visible = true
 
 
 func _sync_settings_controls() -> void:
@@ -370,21 +593,53 @@ func _build_ui() -> void:
 	_banner_label = Label.new()
 	_banner_label.name = "WaveBanner"
 	_banner_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_banner_label.offset_left = -360
-	_banner_label.offset_right = 360
-	_banner_label.offset_top = 86
-	_banner_label.offset_bottom = 148
+	_banner_label.offset_left = -420
+	_banner_label.offset_right = 420
+	_banner_label.offset_top = 104
+	_banner_label.offset_bottom = 166
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_banner_label.add_theme_font_size_override("font_size", 30)
+	_banner_label.add_theme_font_size_override("font_size", 28)
 	_banner_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.9))
 	_banner_label.add_theme_constant_override("outline_size", 6)
 	_banner_label.visible = false
 	_hud_root.add_child(_banner_label)
 
+	# Shared Bottom-center interaction prompt pill (used in both Hub and Combat for Beacon/Crates)
+	_interact_prompt_panel = PanelContainer.new()
+	_interact_prompt_panel.name = "InteractPrompt"
+	_interact_prompt_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_interact_prompt_panel.offset_left = -280
+	_interact_prompt_panel.offset_right = 280
+	_interact_prompt_panel.offset_top = -126
+	_interact_prompt_panel.offset_bottom = -78
+	_interact_prompt_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var p_style := StyleBoxFlat.new()
+	p_style.bg_color = Color(0.06, 0.08, 0.11, 0.88)
+	p_style.border_color = Color(0.98, 0.80, 0.30, 0.92)
+	p_style.set_border_width_all(2)
+	p_style.set_corner_radius_all(8)
+	p_style.content_margin_left = 18
+	p_style.content_margin_right = 18
+	p_style.content_margin_top = 8
+	p_style.content_margin_bottom = 8
+	_interact_prompt_panel.add_theme_stylebox_override("panel", p_style)
+	_interact_prompt_panel.visible = false
+	_hud_root.add_child(_interact_prompt_panel)
+
+	_interact_prompt_label = Label.new()
+	_interact_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_interact_prompt_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_interact_prompt_label.text = "[E] Interact"
+	_interact_prompt_label.add_theme_font_size_override("font_size", 19)
+	_interact_prompt_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.62))
+	_interact_prompt_panel.add_child(_interact_prompt_label)
+
 	_build_hub_panels()
-	_build_top_wave_panel()
+	_build_top_zone_panels()
+	_build_waypoints_and_extraction_bar()
 	_build_bottom_health_panel()
 	_build_bottom_ammo_panel()
+	_build_deploy_transition_overlay()
 	_build_pause_menu()
 	_build_game_over_screen()
 
@@ -468,45 +723,15 @@ func _build_hub_panels() -> void:
 	hint_lbl.add_theme_color_override("font_color", Color(0.82, 0.86, 0.92))
 	hints.add_child(hint_lbl)
 
-	# Bottom-center interaction prompt pill
-	_interact_prompt_panel = PanelContainer.new()
-	_interact_prompt_panel.name = "InteractPrompt"
-	_interact_prompt_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_interact_prompt_panel.offset_left = -220
-	_interact_prompt_panel.offset_right = 220
-	_interact_prompt_panel.offset_top = -126
-	_interact_prompt_panel.offset_bottom = -78
-	_interact_prompt_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var p_style := StyleBoxFlat.new()
-	p_style.bg_color = Color(0.06, 0.08, 0.11, 0.88)
-	p_style.border_color = Color(0.98, 0.80, 0.30, 0.92)
-	p_style.set_border_width_all(2)
-	p_style.set_corner_radius_all(8)
-	p_style.content_margin_left = 18
-	p_style.content_margin_right = 18
-	p_style.content_margin_top = 8
-	p_style.content_margin_bottom = 8
-	_interact_prompt_panel.add_theme_stylebox_override("panel", p_style)
-	_interact_prompt_panel.visible = false
-	_hub_group.add_child(_interact_prompt_panel)
 
-	_interact_prompt_label = Label.new()
-	_interact_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_interact_prompt_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_interact_prompt_label.text = "[E] Interact"
-	_interact_prompt_label.add_theme_font_size_override("font_size", 20)
-	_interact_prompt_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.62))
-	_interact_prompt_panel.add_child(_interact_prompt_label)
-
-
-func _build_top_wave_panel() -> void:
-	# Top-left: Wave number + zombies remaining
-	var top_left := _create_hud_panel(Vector2(24, 20), Vector2(250, 74))
+func _build_top_zone_panels() -> void:
+	# Top-left: Extraction Timer / Objective + Dynamic Threat Meter
+	var top_left := _create_hud_panel(Vector2(24, 20), Vector2(318, 92))
 	top_left.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	top_left.offset_left = 24
 	top_left.offset_top = 20
-	top_left.offset_right = 280
-	top_left.offset_bottom = 96
+	top_left.offset_right = 342
+	top_left.offset_bottom = 112
 	_combat_group.add_child(top_left)
 
 	var vbox := VBoxContainer.new()
@@ -515,37 +740,217 @@ func _build_top_wave_panel() -> void:
 	vbox.offset_top = 8
 	vbox.offset_right = -14
 	vbox.offset_bottom = -8
+	vbox.add_theme_constant_override("separation", 4)
 	top_left.add_child(vbox)
 
-	_wave_label = Label.new()
-	_wave_label.text = "WAVE 1"
-	_wave_label.add_theme_font_size_override("font_size", 26)
-	_wave_label.add_theme_color_override("font_color", Color(0.95, 0.30, 0.22))
-	vbox.add_child(_wave_label)
+	_objective_label = Label.new()
+	_objective_label.text = "EVAC BUS IN 04:00"
+	_objective_label.add_theme_font_size_override("font_size", 21)
+	_objective_label.add_theme_color_override("font_color", Color(0.98, 0.84, 0.34))
+	vbox.add_child(_objective_label)
 
-	_remaining_label = Label.new()
-	_remaining_label.text = "ZOMBIES LEFT: 0"
-	_remaining_label.add_theme_font_size_override("font_size", 15)
-	_remaining_label.add_theme_color_override("font_color", Color(0.86, 0.89, 0.94))
-	vbox.add_child(_remaining_label)
+	_threat_label = Label.new()
+	_threat_label.text = "THREAT: LOW   |   HOSTILES: 0"
+	_threat_label.add_theme_font_size_override("font_size", 13)
+	_threat_label.add_theme_color_override("font_color", Color(0.86, 0.89, 0.94))
+	vbox.add_child(_threat_label)
 
-	# Top-right: Kills & Headshots
-	var top_right := _create_hud_panel(Vector2.ZERO, Vector2(280, 46))
+	_threat_bar = ProgressBar.new()
+	_threat_bar.min_value = 0.0
+	_threat_bar.max_value = 100.0
+	_threat_bar.value = 0.0
+	_threat_bar.show_percentage = false
+	_threat_bar.custom_minimum_size = Vector2(0, 10)
+	var t_bg := StyleBoxFlat.new()
+	t_bg.bg_color = Color(0.10, 0.12, 0.15, 0.95)
+	t_bg.set_corner_radius_all(3)
+	_threat_bar.add_theme_stylebox_override("background", t_bg)
+	_threat_fill_style = StyleBoxFlat.new()
+	_threat_fill_style.bg_color = Color(0.28, 0.84, 0.58)
+	_threat_fill_style.set_corner_radius_all(3)
+	_threat_bar.add_theme_stylebox_override("fill", _threat_fill_style)
+	vbox.add_child(_threat_bar)
+
+	# Top-right: Kills, Headshots, Run Backpack Loot & Sector Seed
+	var top_right := _create_hud_panel(Vector2.ZERO, Vector2(336, 86))
 	top_right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	top_right.offset_left = -310
+	top_right.offset_left = -360
 	top_right.offset_top = 20
 	top_right.offset_right = -24
-	top_right.offset_bottom = 66
+	top_right.offset_bottom = 106
 	_combat_group.add_child(top_right)
 
+	var rbox := VBoxContainer.new()
+	rbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rbox.offset_left = 14
+	rbox.offset_top = 8
+	rbox.offset_right = -14
+	rbox.offset_bottom = -8
+	rbox.add_theme_constant_override("separation", 2)
+	top_right.add_child(rbox)
+
 	_kills_label = Label.new()
-	_kills_label.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_kills_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_kills_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_kills_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_kills_label.text = "KILLS: 0   |   HEADSHOTS: 0"
 	_kills_label.add_theme_font_size_override("font_size", 15)
 	_kills_label.add_theme_color_override("font_color", Color(0.92, 0.94, 0.98))
-	top_right.add_child(_kills_label)
+	rbox.add_child(_kills_label)
+
+	_backpack_label = Label.new()
+	_backpack_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_backpack_label.text = "BACKPACK LOOT: 0 SCRAPS (1.5x EVAC)"
+	_backpack_label.add_theme_font_size_override("font_size", 14)
+	_backpack_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.30))
+	rbox.add_child(_backpack_label)
+
+	_seed_label = Label.new()
+	_seed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_seed_label.text = "QUARANTINE SECTOR  |  #000000"
+	_seed_label.add_theme_font_size_override("font_size", 11)
+	_seed_label.add_theme_color_override("font_color", Color(0.64, 0.72, 0.80))
+	rbox.add_child(_seed_label)
+
+
+func _build_waypoints_and_extraction_bar() -> void:
+	# 3D-Projected Extraction Bus Waypoint Pill
+	_bus_waypoint_panel = PanelContainer.new()
+	_bus_waypoint_panel.name = "BusWaypointMarker"
+	_bus_waypoint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bus_style := StyleBoxFlat.new()
+	bus_style.bg_color = Color(0.08, 0.14, 0.10, 0.90)
+	bus_style.border_color = Color(0.32, 0.98, 0.56, 0.95)
+	bus_style.set_border_width_all(2)
+	bus_style.set_corner_radius_all(6)
+	bus_style.content_margin_left = 10
+	bus_style.content_margin_right = 10
+	bus_style.content_margin_top = 4
+	bus_style.content_margin_bottom = 4
+	_bus_waypoint_panel.add_theme_stylebox_override("panel", bus_style)
+	_bus_waypoint_panel.visible = false
+	_combat_group.add_child(_bus_waypoint_panel)
+
+	_bus_waypoint_label = Label.new()
+	_bus_waypoint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_bus_waypoint_label.add_theme_font_size_override("font_size", 13)
+	_bus_waypoint_label.add_theme_color_override("font_color", Color(0.42, 1.0, 0.64))
+	_bus_waypoint_panel.add_child(_bus_waypoint_label)
+
+	# 3D-Projected Extraction Beacon Waypoint Pill
+	_beacon_waypoint_panel = PanelContainer.new()
+	_beacon_waypoint_panel.name = "BeaconWaypointMarker"
+	_beacon_waypoint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bcn_style := StyleBoxFlat.new()
+	bcn_style.bg_color = Color(0.06, 0.11, 0.16, 0.86)
+	bcn_style.border_color = Color(0.26, 0.88, 1.0, 0.90)
+	bcn_style.set_border_width_all(2)
+	bcn_style.set_corner_radius_all(6)
+	bcn_style.content_margin_left = 10
+	bcn_style.content_margin_right = 10
+	bcn_style.content_margin_top = 4
+	bcn_style.content_margin_bottom = 4
+	_beacon_waypoint_panel.add_theme_stylebox_override("panel", bcn_style)
+	_beacon_waypoint_panel.visible = false
+	_combat_group.add_child(_beacon_waypoint_panel)
+
+	_beacon_waypoint_label = Label.new()
+	_beacon_waypoint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_beacon_waypoint_label.add_theme_font_size_override("font_size", 12)
+	_beacon_waypoint_label.add_theme_color_override("font_color", Color(0.42, 0.94, 1.0))
+	_beacon_waypoint_panel.add_child(_beacon_waypoint_label)
+
+	# Center-bottom Extraction Hold Progress Bar
+	_extraction_hold_panel = PanelContainer.new()
+	_extraction_hold_panel.name = "ExtractionHoldPanel"
+	_extraction_hold_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_extraction_hold_panel.offset_left = -230
+	_extraction_hold_panel.offset_right = 230
+	_extraction_hold_panel.offset_top = -205
+	_extraction_hold_panel.offset_bottom = -138
+	_extraction_hold_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var eh_style := StyleBoxFlat.new()
+	eh_style.bg_color = Color(0.05, 0.11, 0.08, 0.92)
+	eh_style.border_color = Color(0.30, 0.96, 0.56, 0.95)
+	eh_style.set_border_width_all(2)
+	eh_style.set_corner_radius_all(8)
+	eh_style.content_margin_left = 16
+	eh_style.content_margin_right = 16
+	eh_style.content_margin_top = 8
+	eh_style.content_margin_bottom = 10
+	_extraction_hold_panel.add_theme_stylebox_override("panel", eh_style)
+	_extraction_hold_panel.visible = false
+	_combat_group.add_child(_extraction_hold_panel)
+
+	var eh_box := VBoxContainer.new()
+	eh_box.add_theme_constant_override("separation", 6)
+	_extraction_hold_panel.add_child(eh_box)
+
+	_extraction_hold_label = Label.new()
+	_extraction_hold_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_extraction_hold_label.text = "EXTRACTING — HOLD INSIDE BUS (3.0s)"
+	_extraction_hold_label.add_theme_font_size_override("font_size", 16)
+	_extraction_hold_label.add_theme_color_override("font_color", Color(0.38, 1.0, 0.64))
+	eh_box.add_child(_extraction_hold_label)
+
+	_extraction_hold_bar = ProgressBar.new()
+	_extraction_hold_bar.min_value = 0.0
+	_extraction_hold_bar.max_value = 100.0
+	_extraction_hold_bar.value = 0.0
+	_extraction_hold_bar.show_percentage = false
+	_extraction_hold_bar.custom_minimum_size = Vector2(0, 16)
+	var eh_bg := StyleBoxFlat.new()
+	eh_bg.bg_color = Color(0.08, 0.12, 0.10, 0.95)
+	eh_bg.set_corner_radius_all(4)
+	_extraction_hold_bar.add_theme_stylebox_override("background", eh_bg)
+	var eh_fill := StyleBoxFlat.new()
+	eh_fill.bg_color = Color(0.24, 0.94, 0.52)
+	eh_fill.set_corner_radius_all(4)
+	_extraction_hold_bar.add_theme_stylebox_override("fill", eh_fill)
+	eh_box.add_child(_extraction_hold_bar)
+
+
+func _build_deploy_transition_overlay() -> void:
+	_deploy_overlay = ColorRect.new()
+	_deploy_overlay.name = "DeployTransitionOverlay"
+	_deploy_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_deploy_overlay.color = Color(0.03, 0.04, 0.06, 0.98)
+	_deploy_overlay.visible = false
+	add_child(_deploy_overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_deploy_overlay.add_child(center)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	center.add_child(vbox)
+
+	_deploy_title_label = Label.new()
+	_deploy_title_label.text = "DEPLOYING TO QUARANTINE ZONE"
+	_deploy_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_deploy_title_label.add_theme_font_size_override("font_size", 34)
+	_deploy_title_label.add_theme_color_override("font_color", Color(0.98, 0.80, 0.28))
+	vbox.add_child(_deploy_title_label)
+
+	_deploy_sector_label = Label.new()
+	_deploy_sector_label.text = "ASHFALL INDUSTRIAL  |  SEED #000000"
+	_deploy_sector_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_deploy_sector_label.add_theme_font_size_override("font_size", 20)
+	_deploy_sector_label.add_theme_color_override("font_color", Color(0.42, 0.94, 0.72))
+	vbox.add_child(_deploy_sector_label)
+
+	_deploy_loadout_label = Label.new()
+	_deploy_loadout_label.text = "ACTIVE LOADOUT: KESTREL 9MM | 100 HP"
+	_deploy_loadout_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_deploy_loadout_label.add_theme_font_size_override("font_size", 16)
+	_deploy_loadout_label.add_theme_color_override("font_color", Color(0.84, 0.88, 0.94))
+	vbox.add_child(_deploy_loadout_label)
+
+	_deploy_status_label = Label.new()
+	_deploy_status_label.text = "TRANSIT BUS EN ROUTE..."
+	_deploy_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_deploy_status_label.add_theme_font_size_override("font_size", 14)
+	_deploy_status_label.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
+	vbox.add_child(_deploy_status_label)
 
 
 func _build_bottom_health_panel() -> void:
@@ -661,7 +1066,7 @@ func _build_pause_menu() -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_pause_overlay.add_child(center)
 
-	var card := _create_modal_card(Vector2(440, 460))
+	var card := _create_modal_card(Vector2(440, 500))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
@@ -670,7 +1075,7 @@ func _build_pause_menu() -> void:
 	vbox.offset_top = 22
 	vbox.offset_right = -26
 	vbox.offset_bottom = -22
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", 11)
 	card.add_child(vbox)
 
 	_pause_title_label = Label.new()
@@ -740,7 +1145,11 @@ func _build_pause_menu() -> void:
 	btn_save_data.pressed.connect(func() -> void: save_data_requested.emit())
 	vbox.add_child(btn_save_data)
 
-	_btn_return_hub_pause = _create_action_button("RETURN TO HUB", Color(0.46, 0.36, 0.18))
+	_btn_debug_bus_pause = _create_action_button("[DEBUG] SUMMON EVAC BUS NOW", Color(0.24, 0.48, 0.30))
+	_btn_debug_bus_pause.pressed.connect(func() -> void: debug_summon_bus_requested.emit())
+	vbox.add_child(_btn_debug_bus_pause)
+
+	_btn_return_hub_pause = _create_action_button("ABORT RUN — RETURN TO HUB", Color(0.46, 0.36, 0.18))
 	_btn_return_hub_pause.pressed.connect(func() -> void: return_to_hub_requested.emit())
 	vbox.add_child(_btn_return_hub_pause)
 
@@ -764,7 +1173,7 @@ func _build_game_over_screen() -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_game_over_overlay.add_child(center)
 
-	var card := _create_modal_card(Vector2(500, 390))
+	var card := _create_modal_card(Vector2(560, 440))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
@@ -773,20 +1182,26 @@ func _build_game_over_screen() -> void:
 	vbox.offset_top = 24
 	vbox.offset_right = -28
 	vbox.offset_bottom = -24
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", 10)
 	card.add_child(vbox)
 
-	var title := Label.new()
-	title.text = "YOU WERE OVERRUN"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 32)
-	title.add_theme_color_override("font_color", Color(0.98, 0.28, 0.22))
-	vbox.add_child(title)
+	_debrief_title_label = Label.new()
+	_debrief_title_label.text = "YOU WERE OVERRUN"
+	_debrief_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_debrief_title_label.add_theme_font_size_override("font_size", 30)
+	_debrief_title_label.add_theme_color_override("font_color", Color(0.98, 0.28, 0.22))
+	vbox.add_child(_debrief_title_label)
 
-	_summary_wave_label = Label.new()
-	_summary_wave_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_summary_wave_label.add_theme_font_size_override("font_size", 19)
-	vbox.add_child(_summary_wave_label)
+	_summary_sector_label = Label.new()
+	_summary_sector_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_summary_sector_label.add_theme_font_size_override("font_size", 15)
+	_summary_sector_label.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	vbox.add_child(_summary_sector_label)
+
+	_summary_time_label = Label.new()
+	_summary_time_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_summary_time_label.add_theme_font_size_override("font_size", 18)
+	vbox.add_child(_summary_time_label)
 
 	_summary_kills_label = Label.new()
 	_summary_kills_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -795,21 +1210,27 @@ func _build_game_over_screen() -> void:
 
 	_summary_headshots_label = Label.new()
 	_summary_headshots_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_summary_headshots_label.add_theme_font_size_override("font_size", 18)
+	_summary_headshots_label.add_theme_font_size_override("font_size", 17)
 	_summary_headshots_label.add_theme_color_override("font_color", Color(0.92, 0.86, 0.68))
 	vbox.add_child(_summary_headshots_label)
 
 	_summary_scraps_label = Label.new()
 	_summary_scraps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_summary_scraps_label.add_theme_font_size_override("font_size", 20)
+	_summary_scraps_label.add_theme_font_size_override("font_size", 18)
 	_summary_scraps_label.add_theme_color_override("font_color", Color(1.0, 0.82, 0.26))
 	vbox.add_child(_summary_scraps_label)
 
+	_summary_balance_label = Label.new()
+	_summary_balance_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_summary_balance_label.add_theme_font_size_override("font_size", 14)
+	_summary_balance_label.add_theme_color_override("font_color", Color(0.70, 0.90, 0.78))
+	vbox.add_child(_summary_balance_label)
+
 	var spacer := Control.new()
-	spacer.custom_minimum_size = Vector2(0, 6)
+	spacer.custom_minimum_size = Vector2(0, 8)
 	vbox.add_child(spacer)
 
-	var btn_return_hub := _create_action_button("RETURN TO HUB", Color(0.20, 0.62, 0.36))
+	var btn_return_hub := _create_action_button("RETURN TO SAFE HUB", Color(0.20, 0.62, 0.36))
 	btn_return_hub.pressed.connect(func() -> void: return_to_hub_requested.emit())
 	vbox.add_child(btn_return_hub)
 
@@ -824,7 +1245,7 @@ func _create_hud_panel(pos: Vector2, min_sz: Vector2) -> Panel:
 	panel.custom_minimum_size = min_sz
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.09, 0.12, 0.74)
+	style.bg_color = Color(0.07, 0.09, 0.12, 0.76)
 	style.border_color = Color(0.32, 0.38, 0.46, 0.55)
 	style.set_border_width_all(1)
 	style.set_corner_radius_all(6)
@@ -847,7 +1268,7 @@ func _create_modal_card(min_sz: Vector2) -> Panel:
 func _create_action_button(label_text: String, bg_color: Color) -> Button:
 	var btn := Button.new()
 	btn.text = label_text
-	btn.custom_minimum_size = Vector2(0, 40)
+	btn.custom_minimum_size = Vector2(0, 38)
 	btn.add_theme_font_size_override("font_size", 15)
 
 	var normal := StyleBoxFlat.new()

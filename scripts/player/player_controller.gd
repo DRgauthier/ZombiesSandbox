@@ -28,6 +28,7 @@ var max_health: float = BASE_MAX_HEALTH
 var current_health: float = BASE_MAX_HEALTH
 var is_dead: bool = false
 var combat_enabled: bool = true
+var is_extraction_secured: bool = false
 
 var max_grenades: int = 0
 var current_grenades: int = 0
@@ -83,8 +84,11 @@ func _physics_process(delta: float) -> void:
 	if _grenade_cooldown > 0.0:
 		_grenade_cooldown = maxf(0.0, _grenade_cooldown - delta)
 
-	_update_movement(delta)
-	_update_weapon_input()
+	if not is_extraction_secured:
+		_update_movement(delta)
+		_update_weapon_input()
+	else:
+		velocity = Vector3.ZERO
 	_update_camera_and_viewmodel(delta)
 	_update_health_regen(delta)
 
@@ -97,6 +101,13 @@ func set_combat_enabled(enabled: bool) -> void:
 	combat_enabled = enabled
 	if _weapon_pivot != null:
 		_weapon_pivot.visible = enabled
+
+
+func set_extraction_secured(secured: bool) -> void:
+	is_extraction_secured = secured
+	if secured:
+		velocity = Vector3.ZERO
+		_is_sprinting = false
 
 
 func equip_weapon(weapon: WeaponBase) -> void:
@@ -124,6 +135,20 @@ func refill_weapon_reserve(amount: int) -> void:
 		_current_weapon.add_reserve_ammo(amount)
 
 
+func heal_health(amount: float) -> void:
+	if is_dead or amount <= 0.0:
+		return
+	current_health = minf(max_health, current_health + amount)
+	health_changed.emit(current_health, max_health)
+
+
+func add_grenades(amount: int) -> void:
+	if max_grenades <= 0 or amount <= 0:
+		return
+	current_grenades = mini(max_grenades, current_grenades + amount)
+	grenades_changed.emit(current_grenades, max_grenades)
+
+
 func apply_meta_loadout(loadout: Dictionary) -> void:
 	max_health = maxf(BASE_MAX_HEALTH, float(loadout.get("max_health", BASE_MAX_HEALTH)))
 	current_health = max_health
@@ -146,6 +171,7 @@ func apply_meta_loadout(loadout: Dictionary) -> void:
 
 func reset_for_hub(spawn_transform: Transform3D) -> void:
 	is_dead = false
+	is_extraction_secured = false
 	max_health = MetaProgression.get_starting_max_health()
 	current_health = max_health
 	_time_since_damage = 99.0
@@ -165,6 +191,7 @@ func reset_for_hub(spawn_transform: Transform3D) -> void:
 
 func reset_for_new_run(spawn_transform: Transform3D, meta_loadout: Dictionary = {}) -> void:
 	is_dead = false
+	is_extraction_secured = false
 	_time_since_damage = 99.0
 	velocity = Vector3.ZERO
 	global_transform = spawn_transform
@@ -192,7 +219,7 @@ func reset_for_new_run(spawn_transform: Transform3D, meta_loadout: Dictionary = 
 
 
 func take_damage(amount: float, source_pos: Vector3) -> void:
-	if is_dead or not combat_enabled or amount <= 0.0:
+	if is_dead or is_extraction_secured or not combat_enabled or amount <= 0.0:
 		return
 	current_health = maxf(0.0, current_health - amount)
 	_time_since_damage = 0.0

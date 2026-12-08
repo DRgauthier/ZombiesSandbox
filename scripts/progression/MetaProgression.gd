@@ -201,6 +201,11 @@ func calculate_run_scraps(kills: int, headshots: int, waves_cleared: int) -> Dic
 	}
 
 
+const EXTRACTION_BONUS_MULTIPLIER: float = 1.5
+const SCRAPS_PER_BEACON_CLEAR: int = 60
+const SCRAPS_PER_SURVIVAL_MINUTE: int = 20
+
+
 func record_run_completion(wave_reached: int, waves_cleared: int, kills: int, headshots: int) -> Dictionary:
 	var reward: Dictionary = calculate_run_scraps(kills, headshots, waves_cleared)
 	var earned: int = int(reward["total"])
@@ -214,6 +219,54 @@ func record_run_completion(wave_reached: int, waves_cleared: int, kills: int, he
 	if not _suppress_autosave:
 		_trigger_autosave()
 	return reward
+
+
+## Records a Milestone 3 extraction zone run.
+## Safe extraction multiplies collected run backpack scraps by bonus_multiplier (default 1.5x)
+## and writes securely to disk. Death or missed extraction loses unbanked run backpack loot
+## while preserving all permanent Hub meta-upgrades and previously banked currency.
+func record_extraction_run(
+	extracted: bool,
+	base_backpack_scraps: int,
+	kills: int,
+	headshots: int,
+	threat_tier: int,
+	bonus_multiplier: float = EXTRACTION_BONUS_MULTIPLIER
+) -> Dictionary:
+	var clean_base: int = maxi(base_backpack_scraps, 0)
+	var banked_total: int = 0
+	var bonus_amount: int = 0
+	var lost_amount: int = 0
+
+	if extracted:
+		var mult: float = maxf(bonus_multiplier, 1.0)
+		banked_total = int(round(float(clean_base) * mult))
+		bonus_amount = maxi(0, banked_total - clean_base)
+		skull_scraps = mini(skull_scraps + banked_total, 99999999)
+	else:
+		lost_amount = clean_base
+
+	runs_completed += 1
+	lifetime_kills += maxi(kills, 0)
+	best_wave = maxi(best_wave, maxi(threat_tier, 1))
+
+	scraps_changed.emit(skull_scraps)
+	progression_changed.emit()
+	var saved_to_disk: bool = false
+	if not _suppress_autosave:
+		var save_mgr: Node = get_node_or_null("/root/SaveManager")
+		if save_mgr != null and save_mgr.has_method("save_game"):
+			saved_to_disk = bool(save_mgr.call("save_game"))
+
+	return {
+		"extracted": extracted,
+		"base_scraps": clean_base,
+		"multiplier": bonus_multiplier if extracted else 0.0,
+		"bonus_scraps": bonus_amount,
+		"banked_scraps": banked_total,
+		"lost_scraps": lost_amount,
+		"saved_to_disk": saved_to_disk,
+	}
 
 
 # --- Effective starting stat calculators ---

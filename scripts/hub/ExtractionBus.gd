@@ -9,7 +9,7 @@ extends Node3D
 signal board_requested()
 
 const ENTRY_RADIUS: float = 3.1
-const PROMPT_TEXT: String = "[E] Board Bus to Start Run"
+const PROMPT_TEXT: String = "[E] Board Transit Bus — Deploy to Quarantine Zone"
 
 var _chassis_root: Node3D
 var _entry_marker: Marker3D
@@ -61,7 +61,7 @@ func interact() -> void:
 
 
 func _build_bus_geometry() -> void:
-	# Bus faces +Z locally (front windshield/headlights at +Z, open passenger door on +X right side)
+	# Bus faces +Z locally (front windshield/headlights at +Z, open passenger door on -X right side)
 	_chassis_root = Node3D.new()
 	_chassis_root.name = "BusChassis"
 	add_child(_chassis_root)
@@ -70,6 +70,7 @@ func _build_bus_geometry() -> void:
 	var mat_body_upper := MeshBuilder.create_flat_material(Color(0.68, 0.67, 0.62), 0.82, 0.10)
 	var mat_stripe := MeshBuilder.create_flat_material(Color(0.84, 0.56, 0.14), 0.74, 0.12)
 	var mat_dark_metal := MeshBuilder.create_flat_material(Color(0.14, 0.15, 0.17), 0.68, 0.45)
+	var mat_steel := MeshBuilder.create_flat_material(Color(0.26, 0.29, 0.33), 0.60, 0.52)
 	var mat_tire := MeshBuilder.create_flat_material(Color(0.09, 0.09, 0.10), 0.95, 0.02)
 	var mat_hub := MeshBuilder.create_flat_material(Color(0.45, 0.48, 0.52), 0.45, 0.65)
 	var mat_window_glow := MeshBuilder.create_flat_material(
@@ -95,10 +96,13 @@ func _build_bus_geometry() -> void:
 	MeshBuilder.add_mesh_part(_chassis_root, "UpperHull", MeshBuilder.create_faceted_box(Vector3(2.68, 1.25, 10.2)), mat_body_upper, Vector3(0.0, 2.38, -0.04))
 	MeshBuilder.add_mesh_part(_chassis_root, "RoofCap", MeshBuilder.create_faceted_box(Vector3(2.50, 0.22, 9.8)), mat_body_upper, Vector3(0.0, 3.08, -0.05))
 
-	# Front & Rear Heavy Bumpers + Grille
+	# Front & Rear Heavy Bumpers + Grille + Fortified Front Cowcatcher Plow
 	MeshBuilder.add_mesh_part(_chassis_root, "FrontBumper", MeshBuilder.create_faceted_box(Vector3(2.86, 0.34, 0.38)), mat_dark_metal, Vector3(0.0, 0.64, 5.28))
 	MeshBuilder.add_mesh_part(_chassis_root, "RearBumper", MeshBuilder.create_faceted_box(Vector3(2.86, 0.34, 0.36)), mat_dark_metal, Vector3(0.0, 0.64, -5.26))
 	MeshBuilder.add_mesh_part(_chassis_root, "FrontGrille", MeshBuilder.create_faceted_box(Vector3(1.55, 0.58, 0.10)), mat_dark_metal, Vector3(0.0, 1.16, 5.20))
+	MeshBuilder.add_mesh_part(_chassis_root, "CowcatcherL", MeshBuilder.create_faceted_box(Vector3(1.58, 0.84, 0.14)), mat_steel, Vector3(-0.68, 0.64, 5.72), Vector3(-16.0, 25.0, 0.0))
+	MeshBuilder.add_mesh_part(_chassis_root, "CowcatcherR", MeshBuilder.create_faceted_box(Vector3(1.58, 0.84, 0.14)), mat_steel, Vector3(0.68, 0.64, 5.72), Vector3(-16.0, -25.0, 0.0))
+	MeshBuilder.add_mesh_part(_chassis_root, "CowcatcherProw", MeshBuilder.create_faceted_prism(Vector3(0.46, 0.90, 0.82)), mat_dark_metal, Vector3(0.0, 0.64, 6.02), Vector3(-12.0, 0.0, 0.0))
 
 	# Front destination sign box (glowing green-amber deploy strip)
 	MeshBuilder.add_mesh_part(_chassis_root, "DestHousing", MeshBuilder.create_faceted_box(Vector3(1.90, 0.34, 0.24)), mat_dark_metal, Vector3(0.0, 2.94, 5.05))
@@ -110,18 +114,25 @@ func _build_bus_geometry() -> void:
 	MeshBuilder.add_mesh_part(_chassis_root, "ExhaustStack", MeshBuilder.create_faceted_cylinder(0.09, 0.11, 2.5, 6), mat_dark_metal, Vector3(-1.38, 1.85, -4.65))
 	_beacon_mesh = MeshBuilder.add_mesh_part(_chassis_root, "RoofBeacon", MeshBuilder.create_faceted_cylinder(0.16, 0.18, 0.22, 8), _mat_beacon_on, Vector3(0.0, 3.32, 4.35), Vector3.ZERO, false)
 
-	# Glowing Windshield & Rear Window
+	# Glowing Windshield & Rear Window + Armored Window Grates
 	MeshBuilder.add_mesh_part(_chassis_root, "Windshield", MeshBuilder.create_faceted_box(Vector3(2.38, 0.94, 0.08)), mat_window_glow, Vector3(0.0, 2.34, 5.08), Vector3.ZERO, false)
 	MeshBuilder.add_mesh_part(_chassis_root, "RearWindow", MeshBuilder.create_faceted_box(Vector3(2.15, 0.80, 0.08)), mat_window_glow, Vector3(0.0, 2.38, -5.15), Vector3.ZERO, false)
+	for wy in [2.10, 2.36, 2.62]:
+		MeshBuilder.add_mesh_part(_chassis_root, "WindBar_%d" % int(wy * 10), MeshBuilder.create_faceted_box(Vector3(2.48, 0.06, 0.06)), mat_dark_metal, Vector3(0.0, wy, 5.16))
 
-	# Glowing Side Passenger Windows (5 windows on left +X, 4 windows on right -X leaving space for open boarding door)
+	# Glowing Side Passenger Windows + Reinforced Grates (5 on left +X, 4 on right -X leaving space for open boarding door)
 	var side_win_mesh := MeshBuilder.create_faceted_box(Vector3(0.08, 0.88, 1.55))
+	var grate_bar := MeshBuilder.create_faceted_box(Vector3(0.05, 0.05, 1.58))
 	var z_slots: Array[float] = [-3.6, -1.75, 0.10, 1.95, 3.80]
 	for idx in range(z_slots.size()):
 		var wz: float = z_slots[idx]
 		MeshBuilder.add_mesh_part(_chassis_root, "WinL_%d" % idx, side_win_mesh, mat_window_glow, Vector3(1.36, 2.36, wz), Vector3.ZERO, false)
+		MeshBuilder.add_mesh_part(_chassis_root, "GrateL1_%d" % idx, grate_bar, mat_dark_metal, Vector3(1.42, 2.18, wz))
+		MeshBuilder.add_mesh_part(_chassis_root, "GrateL2_%d" % idx, grate_bar, mat_dark_metal, Vector3(1.42, 2.52, wz))
 		if idx < 4: # Slot 4 on -X (right side of bus) is the open boarding door
 			MeshBuilder.add_mesh_part(_chassis_root, "WinR_%d" % idx, side_win_mesh, mat_window_glow, Vector3(-1.36, 2.36, wz), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_chassis_root, "GrateR1_%d" % idx, grate_bar, mat_dark_metal, Vector3(-1.42, 2.18, wz))
+			MeshBuilder.add_mesh_part(_chassis_root, "GrateR2_%d" % idx, grate_bar, mat_dark_metal, Vector3(-1.42, 2.52, wz))
 
 	# Open Passenger Boarding Door Bay on -X front-right (Z = +3.65)
 	MeshBuilder.add_mesh_part(_chassis_root, "DoorFrameTop", MeshBuilder.create_faceted_box(Vector3(0.22, 0.18, 1.48)), mat_dark_metal, Vector3(-1.34, 2.86, 3.65))
