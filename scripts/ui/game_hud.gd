@@ -7,6 +7,7 @@ extends CanvasLayer
 ## Built entirely in GDScript with zero external UI assets.
 
 signal resume_requested()
+signal multiplayer_lobby_requested()
 signal save_data_requested()
 signal return_to_hub_requested()
 signal debug_add_scraps_requested()
@@ -65,6 +66,18 @@ var _extraction_hold_panel: PanelContainer
 var _extraction_hold_label: Label
 var _extraction_hold_bar: ProgressBar
 
+# Milestone 5 Downed, Revive & Multiplayer Squad HUD controls
+var _downed_panel: PanelContainer
+var _downed_label: Label
+var _downed_bar: ProgressBar
+var _revive_panel: PanelContainer
+var _revive_label: Label
+var _revive_bar: ProgressBar
+var _downed_waypoint_panel: PanelContainer
+var _downed_waypoint_label: Label
+var _squad_panel: PanelContainer
+var _squad_label: Label
+
 # Hub HUD controls
 var _hub_scraps_label: Label
 var _hub_loadout_label: Label
@@ -86,6 +99,7 @@ var _sens_value_label: Label
 var _audio_toggle: CheckButton
 var _volume_slider: HSlider
 var _volume_value_label: Label
+var _btn_multiplayer_lobby: Button
 var _btn_return_hub_pause: Button
 var _btn_debug_scraps_pause: Button
 var _btn_debug_points_pause: Button
@@ -167,6 +181,12 @@ func set_mode(new_mode: HUDMode) -> void:
 		_bus_waypoint_panel.visible = false
 		_beacon_waypoint_panel.visible = false
 		_extraction_hold_panel.visible = false
+		if _downed_panel != null:
+			_downed_panel.visible = false
+		if _revive_panel != null:
+			_revive_panel.visible = false
+		if _downed_waypoint_panel != null:
+			_downed_waypoint_panel.visible = false
 		refresh_hub_profile()
 	else:
 		set_interaction_prompt("")
@@ -451,6 +471,73 @@ func update_beacon_waypoint(camera: Camera3D, world_pos: Vector3, active: bool, 
 	_project_waypoint(_beacon_waypoint_panel, _beacon_waypoint_label, camera, world_pos, active, title)
 
 
+func update_revive_hud(revive_info: Dictionary, camera: Camera3D) -> void:
+	var blocked: bool = (_mode != HUDMode.COMBAT) or _pause_overlay.visible or _game_over_overlay.visible or _deploy_overlay.visible
+	if _downed_panel != null:
+		var is_downed: bool = bool(revive_info.get("is_local_downed", false)) and not blocked
+		_downed_panel.visible = is_downed
+		if is_downed:
+			var bleed: float = float(revive_info.get("local_bleedout", 45.0))
+			var being_rev: bool = bool(revive_info.get("local_being_revived", false))
+			var rprog: float = float(revive_info.get("local_revive_progress", 0.0))
+			if being_rev:
+				_downed_label.text = "BEING REVIVED BY TEAMMATE... (%d%%)" % int(round(rprog * 100.0))
+				_downed_label.add_theme_color_override("font_color", Color(0.36, 1.0, 0.62))
+				_downed_bar.value = clampf(rprog * 100.0, 0.0, 100.0)
+			else:
+				_downed_label.text = "DOWNED — BLEEDING OUT IN %02ds  (CRAWL TO TEAMMATES)" % maxi(0, int(ceil(bleed)))
+				_downed_label.add_theme_color_override("font_color", Color(1.0, 0.34, 0.24))
+				_downed_bar.value = clampf((bleed / ReviveSystem.BLEEDOUT_DURATION) * 100.0, 0.0, 100.0)
+
+	if _revive_panel != null:
+		var is_reviving: bool = bool(revive_info.get("is_reviving", false)) and not blocked
+		_revive_panel.visible = is_reviving
+		if is_reviving:
+			var tname: String = String(revive_info.get("revive_target_name", "TEAMMATE")).to_upper()
+			var prog: float = float(revive_info.get("revive_progress", 0.0))
+			var secs: float = float(revive_info.get("revive_seconds_left", 0.0))
+			_revive_label.text = "REVIVING %s... (%.1fs)" % [tname, maxf(secs, 0.0)]
+			_revive_bar.value = clampf(prog * 100.0, 0.0, 100.0)
+
+	if _downed_waypoint_panel != null:
+		var downed_list: Array = revive_info.get("downed_teammates", [])
+		if downed_list.is_empty() or blocked:
+			_downed_waypoint_panel.visible = false
+		else:
+			var first_d: Dictionary = downed_list[0]
+			var dpos: Vector3 = first_d.get("position", Vector3.ZERO)
+			var dname: String = String(first_d.get("name", "ALLY")).to_upper()
+			var dbleed: int = maxi(0, int(ceil(float(first_d.get("bleedout", 45.0)))))
+			_project_waypoint(_downed_waypoint_panel, _downed_waypoint_label, camera, dpos, true, "REVIVE %s (%ds)" % [dname, dbleed])
+
+
+func update_squad_status(players_list: Array[PlayerController]) -> void:
+	if _squad_panel == null or _squad_label == null:
+		return
+	var show_squad: bool = NetworkManager != null and NetworkManager.is_multiplayer_active() and players_list.size() > 0
+	_squad_panel.visible = show_squad
+	if not show_squad:
+		return
+	var lines: Array[String] = []
+	for p in players_list:
+		if p == null or not is_instance_valid(p):
+			continue
+		var tag: String = "[HOST] " if p.peer_id == 1 else ""
+		var status_str: String
+		if p.is_dead:
+			status_str = "DEAD"
+		elif p.is_downed:
+			status_str = "DOWNED (%ds)" % maxi(0, int(ceil(p.sync_bleedout_remaining)))
+		else:
+			status_str = "%d HP" % int(ceil(p.current_health))
+		var pts: int = EconomyManager.get_peer_points(p.peer_id) if (_mode == HUDMode.COMBAT) else 0
+		if _mode == HUDMode.COMBAT:
+			lines.append("%s%s  |  %s  |  %d PTS" % [tag, p.display_name, status_str, pts])
+		else:
+			lines.append("%s%s  |  IN HUB" % [tag, p.display_name])
+	_squad_label.text = "\n".join(lines)
+
+
 func _project_waypoint(
 	panel: PanelContainer,
 	lbl: Label,
@@ -612,12 +699,16 @@ func _update_pause_context_buttons() -> void:
 		return
 	if _mode == HUDMode.HUB:
 		_pause_title_label.text = "HUB MENU"
+		if _btn_multiplayer_lobby != null:
+			_btn_multiplayer_lobby.visible = true
 		_btn_return_hub_pause.visible = false
 		_btn_debug_scraps_pause.visible = true
 		_btn_debug_points_pause.visible = false
 		_btn_debug_bus_pause.visible = false
 	else:
 		_pause_title_label.text = "PAUSED"
+		if _btn_multiplayer_lobby != null:
+			_btn_multiplayer_lobby.visible = false
 		_btn_return_hub_pause.visible = true
 		_btn_debug_scraps_pause.visible = false
 		_btn_debug_points_pause.visible = true
@@ -813,11 +904,11 @@ func _build_hub_panels() -> void:
 	rbox.add_child(_hub_loadout_label)
 
 	# Bottom-left controls reminder
-	var hints := _create_hud_panel(Vector2.ZERO, Vector2(430, 38))
+	var hints := _create_hud_panel(Vector2.ZERO, Vector2(560, 38))
 	hints.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	hints.offset_left = 24
 	hints.offset_top = -60
-	hints.offset_right = 468
+	hints.offset_right = 604
 	hints.offset_bottom = -22
 	_hub_group.add_child(hints)
 
@@ -825,7 +916,7 @@ func _build_hub_panels() -> void:
 	hint_lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	hint_lbl.text = "[WASD] Move   |   [E] Interact   |   [ESC] Menu & Save Data"
+	hint_lbl.text = "[WASD] Move   |   [E] Interact   |   [M] Multiplayer Lobby   |   [ESC] Menu"
 	hint_lbl.add_theme_font_size_override("font_size", 13)
 	hint_lbl.add_theme_color_override("font_color", Color(0.82, 0.86, 0.92))
 	hints.add_child(hint_lbl)
@@ -1013,6 +1104,154 @@ func _build_waypoints_and_extraction_bar() -> void:
 	eh_fill.set_corner_radius_all(4)
 	_extraction_hold_bar.add_theme_stylebox_override("fill", eh_fill)
 	eh_box.add_child(_extraction_hold_bar)
+
+	# Milestone 5: Downed Bleedout Bar (center-bottom)
+	_downed_panel = PanelContainer.new()
+	_downed_panel.name = "DownedBleedoutPanel"
+	_downed_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_downed_panel.offset_left = -260
+	_downed_panel.offset_right = 260
+	_downed_panel.offset_top = -225
+	_downed_panel.offset_bottom = -152
+	_downed_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var dn_style := StyleBoxFlat.new()
+	dn_style.bg_color = Color(0.16, 0.04, 0.04, 0.94)
+	dn_style.border_color = Color(1.0, 0.28, 0.20, 0.95)
+	dn_style.set_border_width_all(2)
+	dn_style.set_corner_radius_all(8)
+	dn_style.content_margin_left = 16
+	dn_style.content_margin_right = 16
+	dn_style.content_margin_top = 8
+	dn_style.content_margin_bottom = 10
+	_downed_panel.add_theme_stylebox_override("panel", dn_style)
+	_downed_panel.visible = false
+	_combat_group.add_child(_downed_panel)
+
+	var dn_box := VBoxContainer.new()
+	dn_box.add_theme_constant_override("separation", 6)
+	_downed_panel.add_child(dn_box)
+
+	_downed_label = Label.new()
+	_downed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_downed_label.text = "DOWNED — BLEEDING OUT IN 45s"
+	_downed_label.add_theme_font_size_override("font_size", 16)
+	_downed_label.add_theme_color_override("font_color", Color(1.0, 0.34, 0.24))
+	dn_box.add_child(_downed_label)
+
+	_downed_bar = ProgressBar.new()
+	_downed_bar.min_value = 0.0
+	_downed_bar.max_value = 100.0
+	_downed_bar.value = 100.0
+	_downed_bar.show_percentage = false
+	_downed_bar.custom_minimum_size = Vector2(0, 14)
+	var dn_bg := StyleBoxFlat.new()
+	dn_bg.bg_color = Color(0.08, 0.04, 0.04, 0.95)
+	dn_bg.set_corner_radius_all(4)
+	_downed_bar.add_theme_stylebox_override("background", dn_bg)
+	var dn_fill := StyleBoxFlat.new()
+	dn_fill.bg_color = Color(0.96, 0.24, 0.18)
+	dn_fill.set_corner_radius_all(4)
+	_downed_bar.add_theme_stylebox_override("fill", dn_fill)
+	dn_box.add_child(_downed_bar)
+
+	# Milestone 5: Teammate Revive Progress Bar (center-bottom)
+	_revive_panel = PanelContainer.new()
+	_revive_panel.name = "ReviveProgressPanel"
+	_revive_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_revive_panel.offset_left = -220
+	_revive_panel.offset_right = 220
+	_revive_panel.offset_top = -196
+	_revive_panel.offset_bottom = -132
+	_revive_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var rv_style := StyleBoxFlat.new()
+	rv_style.bg_color = Color(0.05, 0.13, 0.09, 0.94)
+	rv_style.border_color = Color(0.32, 0.98, 0.58, 0.95)
+	rv_style.set_border_width_all(2)
+	rv_style.set_corner_radius_all(8)
+	rv_style.content_margin_left = 14
+	rv_style.content_margin_right = 14
+	rv_style.content_margin_top = 8
+	rv_style.content_margin_bottom = 8
+	_revive_panel.add_theme_stylebox_override("panel", rv_style)
+	_revive_panel.visible = false
+	_combat_group.add_child(_revive_panel)
+
+	var rv_box := VBoxContainer.new()
+	rv_box.add_theme_constant_override("separation", 6)
+	_revive_panel.add_child(rv_box)
+
+	_revive_label = Label.new()
+	_revive_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_revive_label.text = "REVIVING TEAMMATE... (3.0s)"
+	_revive_label.add_theme_font_size_override("font_size", 15)
+	_revive_label.add_theme_color_override("font_color", Color(0.42, 1.0, 0.66))
+	rv_box.add_child(_revive_label)
+
+	_revive_bar = ProgressBar.new()
+	_revive_bar.min_value = 0.0
+	_revive_bar.max_value = 100.0
+	_revive_bar.value = 0.0
+	_revive_bar.show_percentage = false
+	_revive_bar.custom_minimum_size = Vector2(0, 14)
+	var rv_bg := StyleBoxFlat.new()
+	rv_bg.bg_color = Color(0.07, 0.11, 0.09, 0.95)
+	rv_bg.set_corner_radius_all(4)
+	_revive_bar.add_theme_stylebox_override("background", rv_bg)
+	var rv_fill := StyleBoxFlat.new()
+	rv_fill.bg_color = Color(0.28, 0.96, 0.56)
+	rv_fill.set_corner_radius_all(4)
+	_revive_bar.add_theme_stylebox_override("fill", rv_fill)
+	rv_box.add_child(_revive_bar)
+
+	# Milestone 5: 3D-Projected Downed Teammate Waypoint
+	_downed_waypoint_panel = PanelContainer.new()
+	_downed_waypoint_panel.name = "DownedWaypointMarker"
+	_downed_waypoint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var dw_style := StyleBoxFlat.new()
+	dw_style.bg_color = Color(0.20, 0.04, 0.04, 0.92)
+	dw_style.border_color = Color(1.0, 0.28, 0.22, 0.98)
+	dw_style.set_border_width_all(2)
+	dw_style.set_corner_radius_all(6)
+	dw_style.content_margin_left = 10
+	dw_style.content_margin_right = 10
+	dw_style.content_margin_top = 4
+	dw_style.content_margin_bottom = 4
+	_downed_waypoint_panel.add_theme_stylebox_override("panel", dw_style)
+	_downed_waypoint_panel.visible = false
+	_combat_group.add_child(_downed_waypoint_panel)
+
+	_downed_waypoint_label = Label.new()
+	_downed_waypoint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_downed_waypoint_label.add_theme_font_size_override("font_size", 13)
+	_downed_waypoint_label.add_theme_color_override("font_color", Color(1.0, 0.42, 0.32))
+	_downed_waypoint_panel.add_child(_downed_waypoint_label)
+
+	# Milestone 5: Multiplayer Squad Roster Mini-Panel (left side below top HUD)
+	_squad_panel = PanelContainer.new()
+	_squad_panel.name = "SquadStatusPanel"
+	_squad_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_squad_panel.offset_left = 24
+	_squad_panel.offset_top = 122
+	_squad_panel.offset_right = 336
+	_squad_panel.offset_bottom = 200
+	_squad_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sq_style := StyleBoxFlat.new()
+	sq_style.bg_color = Color(0.06, 0.08, 0.12, 0.78)
+	sq_style.border_color = Color(0.32, 0.52, 0.74, 0.65)
+	sq_style.set_border_width_all(1)
+	sq_style.set_corner_radius_all(6)
+	sq_style.content_margin_left = 10
+	sq_style.content_margin_right = 10
+	sq_style.content_margin_top = 6
+	sq_style.content_margin_bottom = 6
+	_squad_panel.add_theme_stylebox_override("panel", sq_style)
+	_squad_panel.visible = false
+	_hud_root.add_child(_squad_panel)
+
+	_squad_label = Label.new()
+	_squad_label.add_theme_font_size_override("font_size", 12)
+	_squad_label.add_theme_color_override("font_color", Color(0.86, 0.92, 0.98))
+	_squad_panel.add_child(_squad_label)
 
 
 func _build_deploy_transition_overlay() -> void:
@@ -1233,7 +1472,7 @@ func _build_pause_menu() -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_pause_overlay.add_child(center)
 
-	var card := _create_modal_card(Vector2(440, 548))
+	var card := _create_modal_card(Vector2(450, 595))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
@@ -1242,7 +1481,7 @@ func _build_pause_menu() -> void:
 	vbox.offset_top = 20
 	vbox.offset_right = -26
 	vbox.offset_bottom = -20
-	vbox.add_theme_constant_override("separation", 10)
+	vbox.add_theme_constant_override("separation", 9)
 	card.add_child(vbox)
 
 	_pause_title_label = Label.new()
@@ -1307,6 +1546,10 @@ func _build_pause_menu() -> void:
 	var btn_resume := _create_action_button("RESUME", Color(0.18, 0.56, 0.34))
 	btn_resume.pressed.connect(func() -> void: resume_requested.emit())
 	vbox.add_child(btn_resume)
+
+	_btn_multiplayer_lobby = _create_action_button("MULTIPLAYER LOBBY (CO-OP / LAN)", Color(0.18, 0.42, 0.72))
+	_btn_multiplayer_lobby.pressed.connect(func() -> void: multiplayer_lobby_requested.emit())
+	vbox.add_child(_btn_multiplayer_lobby)
 
 	var btn_save_data := _create_action_button("SAVE DATA (EXPORT / IMPORT)", Color(0.20, 0.44, 0.60))
 	btn_save_data.pressed.connect(func() -> void: save_data_requested.emit())

@@ -128,6 +128,17 @@ func setup_route(
 func call_bus(reason: String = "SCHEDULED") -> bool:
 	if state != BusState.STANDBY:
 		return false
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		if NetworkManager.is_host():
+			rpc_sync_bus_called.rpc(reason)
+			return true
+		return false
+	return _apply_call_bus(reason)
+
+
+func _apply_call_bus(reason: String) -> bool:
+	if state != BusState.STANDBY:
+		return false
 	state = BusState.INBOUND
 	_current_speed = cruise_speed
 	global_position = _entry_pos
@@ -137,6 +148,16 @@ func call_bus(reason: String = "SCHEDULED") -> bool:
 	AudioManager.play_bus_horn(_stop_pos, true)
 	bus_called.emit(_stop_pos, reason)
 	return true
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_bus_called(reason: String) -> void:
+	_apply_call_bus(reason)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_bus_departure(success: bool) -> void:
+	_apply_begin_departure(success)
 
 
 func get_waypoint_world_position() -> Vector3:
@@ -160,7 +181,8 @@ func _physics_process(delta: float) -> void:
 		BusState.STANDBY:
 			survival_elapsed += delta
 			if survival_elapsed >= scheduled_call_time:
-				call_bus("SCHEDULED")
+				if NetworkManager == null or not NetworkManager.is_multiplayer_active() or NetworkManager.is_host():
+					call_bus("SCHEDULED")
 
 		BusState.INBOUND:
 			_process_inbound(delta)
@@ -185,7 +207,6 @@ func _process_inbound(delta: float) -> void:
 	to_stop.y = 0.0
 	var dist: float = to_stop.length()
 
-	# Smooth deceleration over final 11 meters
 	var desired_speed: float = cruise_speed
 	if dist < 11.0:
 		desired_speed = maxf(2.4, cruise_speed * (dist / 11.0))
@@ -225,13 +246,13 @@ func _process_boarding(delta: float) -> void:
 	if sec_ceil != _last_evac_emit_sec:
 		_last_evac_emit_sec = sec_ceil
 		evac_countdown_tick.emit(evac_time_remaining)
-		# Final 10-second horn warning beep
 		if sec_ceil == 10:
 			AudioManager.play_bus_horn(global_position, true)
 
-	player_inside_bus = _check_player_inside_cabin()
+	player_inside_bus = _check_local_player_inside_cabin()
+	var squad_ready_to_extract: bool = _check_squad_inside_cabin()
 
-	if player_inside_bus:
+	if squad_ready_to_extract:
 		extraction_hold_elapsed = minf(extraction_hold_duration, extraction_hold_elapsed + delta)
 		var hold_sec: int = int(floor(extraction_hold_elapsed))
 		if hold_sec > _last_hold_tick_sec and extraction_hold_elapsed < extraction_hold_duration:
@@ -250,14 +271,23 @@ func _process_boarding(delta: float) -> void:
 			extraction_hold_elapsed = maxf(0.0, extraction_hold_elapsed - delta * 2.5)
 			_last_hold_tick_sec = -1
 		var prog_out: float = clampf(extraction_hold_elapsed / maxf(extraction_hold_duration, 0.1), 0.0, 1.0)
-		extraction_hold_updated.emit(false, prog_out, extraction_hold_duration)
+		extraction_hold_updated.emit(player_inside_bus, prog_out, extraction_hold_duration)
 
-	# When 60-second evac countdown reaches 0: extract if inside, otherwise leave without player
 	if evac_time_remaining <= 0.0:
-		_begin_departure(player_inside_bus)
+		_begin_departure(_check_any_player_inside_cabin())
 
 
 func _begin_departure(success: bool) -> void:
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		if NetworkManager.is_host():
+			rpc_sync_bus_departure.rpc(success)
+		return
+	_apply_begin_departure(success)
+
+
+func _apply_begin_departure(success: bool) -> void:
+	if state == BusState.DEPARTING_SUCCESS or state == BusState.DEPARTING_MISSED or state == BusState.COMPLETED:
+		return
 	state = BusState.DEPARTING_SUCCESS if success else BusState.DEPARTING_MISSED
 	_depart_elapsed = 0.0
 	_current_speed = 0.0
@@ -270,7 +300,6 @@ func _begin_departure(success: bool) -> void:
 
 	if success and _player_ref != null and is_instance_valid(_player_ref):
 		_player_ref.set_extraction_secured(true)
-		# Snapshot player's local cabin offset (clamped neatly inside interior floor)
 		var local_p: Vector3 = to_local(_player_ref.global_position)
 		local_p.x = clampf(local_p.x, -1.05, 1.05)
 		local_p.z = clampf(local_p.z, -4.0, 3.6)
@@ -281,7 +310,6 @@ func _begin_departure(success: bool) -> void:
 
 func _process_departing(delta: float, success: bool) -> void:
 	_depart_elapsed += delta
-	# Wait 0.45s for armored doors to slam shut before accelerating out
 	if _depart_elapsed > 0.45:
 		_current_speed = move_toward(_current_speed, cruise_speed * 1.15, delta * 11.5)
 		var step: float = _current_speed * delta
@@ -302,14 +330,49 @@ func _process_departing(delta: float, success: bool) -> void:
 			extraction_missed.emit()
 
 
-func _check_player_inside_cabin() -> bool:
+func _is_point_in_cabin(world_pos: Vector3) -> bool:
+	var lp: Vector3 = to_local(world_pos)
+	return absf(lp.x) <= 1.48 and lp.z >= -4.8 and lp.z <= 4.55 and lp.y >= -0.15 and lp.y <= 2.9
+
+
+func _check_local_player_inside_cabin() -> bool:
 	if _player_ref == null or not is_instance_valid(_player_ref) or _player_ref.is_dead:
 		return false
-	if _area_player_inside:
+	if _area_player_inside and not (NetworkManager != null and NetworkManager.is_multiplayer_active()):
 		return true
-	# Explicit local-space interior bounds verification (reliable even on fast step-ins)
-	var lp: Vector3 = to_local(_player_ref.global_position)
-	return absf(lp.x) <= 1.48 and lp.z >= -4.8 and lp.z <= 4.55 and lp.y >= -0.15 and lp.y <= 2.9
+	return _is_point_in_cabin(_player_ref.global_position)
+
+
+func _check_squad_inside_cabin() -> bool:
+	if NetworkManager == null or not NetworkManager.is_multiplayer_active():
+		return _check_local_player_inside_cabin()
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return _check_local_player_inside_cabin()
+	var standing_total: int = 0
+	var standing_inside: int = 0
+	for node in tree.get_nodes_in_group(&"players"):
+		if node is PlayerController and is_instance_valid(node):
+			var p := node as PlayerController
+			if p.is_standing():
+				standing_total += 1
+				if _is_point_in_cabin(p.global_position):
+					standing_inside += 1
+	return standing_total > 0 and standing_inside == standing_total
+
+
+func _check_any_player_inside_cabin() -> bool:
+	if NetworkManager == null or not NetworkManager.is_multiplayer_active():
+		return _check_local_player_inside_cabin()
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return _check_local_player_inside_cabin()
+	for node in tree.get_nodes_in_group(&"players"):
+		if node is PlayerController and is_instance_valid(node):
+			var p := node as PlayerController
+			if (not p.is_dead) and _is_point_in_cabin(p.global_position):
+				return true
+	return false
 
 
 func _push_zombies_clear_of_front() -> void:

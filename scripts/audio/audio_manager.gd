@@ -291,6 +291,37 @@ func play_elemental_proc(element: StringName, world_pos: Vector3 = Vector3.ZERO)
 		_trigger_2d(buf, -4.5)
 
 
+func play_remote_gunshot(world_pos: Vector3, weapon_id: StringName = &"starter_pistol", pap_tier: int = 0) -> void:
+	var buf: PackedVector2Array
+	var wid: String = String(weapon_id)
+	if wid == "ray_gun":
+		buf = _buf_wonder_ray
+	elif wid == "wunderwaffe":
+		buf = _buf_wonder_tesla
+	elif wid == "trench_gun" or wid == "spas_12":
+		buf = _buf_shotgun_shot
+	elif wid == "heavy_revolver" and not _buf_revolver_shot.is_empty():
+		buf = _buf_revolver_shot[_rng.randi() % _buf_revolver_shot.size()]
+	elif (wid == "mp40" or wid == "ppsh_41") and not _buf_smg_shot.is_empty():
+		buf = _buf_smg_shot[_rng.randi() % _buf_smg_shot.size()]
+	elif (wid == "m1_garand" or wid == "stg44" or wid == "galil_rifle" or wid == "rpk_lmg" or wid == "ptrs_41") and not _buf_rifle_shot.is_empty():
+		buf = _buf_rifle_shot[_rng.randi() % _buf_rifle_shot.size()]
+	elif not _buf_gunshot.is_empty():
+		buf = _buf_gunshot[_rng.randi() % _buf_gunshot.size()]
+	if not buf.is_empty():
+		_trigger_3d(buf, world_pos, -2.0, 48.0)
+	if pap_tier > 0 and not _buf_pap_layer.is_empty():
+		_trigger_3d(_buf_pap_layer, world_pos, -6.5, 40.0)
+
+
+func play_player_downed() -> void:
+	_trigger_2d(_buf_wave_start, -1.5)
+
+
+func play_revive_complete() -> void:
+	_trigger_2d(_buf_beacon_complete, -2.0)
+
+
 func _build_voice_pools() -> void:
 	for i in range(POOL_2D_SIZE):
 		var p := AudioStreamPlayer.new()

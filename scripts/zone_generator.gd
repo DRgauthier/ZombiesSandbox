@@ -279,6 +279,15 @@ func update_objectives(delta: float, player_pos: Vector3, player_ref: PlayerCont
 func activate_beacon() -> bool:
 	if _beacon_state != BeaconState.INACTIVE:
 		return false
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		rpc_request_activate_beacon.rpc_id(1)
+		return true
+	return _apply_activate_beacon()
+
+
+func _apply_activate_beacon() -> bool:
+	if _beacon_state != BeaconState.INACTIVE:
+		return false
 	_beacon_state = BeaconState.CHARGING
 	_beacon_charge_elapsed = 0.0
 	if _beacon_light != null:
@@ -290,7 +299,33 @@ func activate_beacon() -> bool:
 	return true
 
 
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_activate_beacon() -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	if _beacon_state != BeaconState.INACTIVE:
+		return
+	rpc_sync_activate_beacon.rpc()
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_activate_beacon() -> void:
+	_apply_activate_beacon()
+
+
 func loot_supply_crate(index: int) -> bool:
+	if index < 0 or index >= _supply_crates.size():
+		return false
+	var crate: Dictionary = _supply_crates[index]
+	if bool(crate["looted"]):
+		return false
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		rpc_request_loot_crate.rpc_id(1, index)
+		return false # Reward granted upon rpc_sync_crate_looted confirmation
+	return _apply_loot_supply_crate(index)
+
+
+func _apply_loot_supply_crate(index: int) -> bool:
 	if index < 0 or index >= _supply_crates.size():
 		return false
 	var crate: Dictionary = _supply_crates[index]
@@ -310,6 +345,29 @@ func loot_supply_crate(index: int) -> bool:
 		light.visible = false
 	AudioManager.play_ammo_pickup()
 	return true
+
+
+signal supply_crate_looted_by_peer(index: int, looter_peer_id: int)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_loot_crate(index: int) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	if index < 0 or index >= _supply_crates.size():
+		return
+	if bool(_supply_crates[index]["looted"]):
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id <= 0:
+		sender_id = 1
+	rpc_sync_crate_looted.rpc(index, sender_id)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_crate_looted(index: int, looter_peer_id: int) -> void:
+	if _apply_loot_supply_crate(index):
+		supply_crate_looted_by_peer.emit(index, looter_peer_id)
 
 
 func set_artery_gates_open(open: bool) -> void:

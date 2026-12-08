@@ -10,6 +10,7 @@ static func ensure_input_actions() -> void:
 	_ensure_key_action(&"move_left", [KEY_A, KEY_LEFT])
 	_ensure_key_action(&"move_right", [KEY_D, KEY_RIGHT])
 	_ensure_key_action(&"sprint", [KEY_SHIFT])
+	_ensure_key_action(&"crouch", [KEY_CTRL, KEY_C])
 	_ensure_key_action(&"jump", [KEY_SPACE])
 	_ensure_key_action(&"reload", [KEY_R])
 	_ensure_key_action(&"interact", [KEY_E, KEY_F])
@@ -19,6 +20,7 @@ static func ensure_input_actions() -> void:
 	_ensure_key_action(&"weapon_slot_1", [KEY_1])
 	_ensure_key_action(&"weapon_slot_2", [KEY_2])
 	_ensure_key_action(&"weapon_swap", [KEY_Q])
+	_ensure_key_action(&"lobby_menu", [KEY_M])
 	_ensure_mouse_action(&"fire", MOUSE_BUTTON_LEFT)
 
 

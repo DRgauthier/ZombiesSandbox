@@ -75,10 +75,31 @@ func get_interaction_prompt(player: PlayerController) -> String:
 	return prompt
 
 
+var _peer_last_buy_msec: Dictionary = {}
+
+
 func interact(player: PlayerController) -> Dictionary:
 	if player == null or not is_instance_valid(player):
 		return {"success": false, "reason": "NO_PLAYER"}
 
+	var wname: String = get_weapon_display_name()
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		var already_owned: bool = player.has_weapon(weapon_id)
+		var owned_full: bool = false
+		if already_owned:
+			var owned_w: WeaponBase = player.get_weapon_by_id(weapon_id)
+			owned_full = (owned_w != null and owned_w.is_ammo_full())
+		if already_owned and owned_full:
+			AudioManager.play_ui_error()
+			purchase_denied.emit(weapon_id, "AMMO_FULL")
+			return {"success": false, "reason": "AMMO_FULL", "weapon_name": wname}
+		rpc_request_wall_buy.rpc_id(1, already_owned, owned_full)
+		return {"success": true, "mode": "pending_rpc", "weapon_name": wname}
+
+	return _execute_local_purchase(player)
+
+
+func _execute_local_purchase(player: PlayerController) -> Dictionary:
 	var wname: String = get_weapon_display_name()
 	var eco: Node = get_node_or_null("/root/EconomyManager")
 	if eco == null:
@@ -127,6 +148,65 @@ func interact(player: PlayerController) -> Dictionary:
 		"weapon_name": wname,
 		"cost": weapon_cost,
 	}
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_wall_buy(already_owned: bool, ammo_full: bool) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id <= 0:
+		sender_id = 1
+
+	# Anti-double-buy debounce per peer
+	var now_ms: int = Time.get_ticks_msec()
+	var prev_ms: int = int(_peer_last_buy_msec.get(sender_id, -9999))
+	if now_ms - prev_ms < 250:
+		return
+
+	if already_owned and ammo_full:
+		return
+
+	var wname: String = get_weapon_display_name()
+	var cost: int = ammo_cost if already_owned else weapon_cost
+	var label: String = ("%s Ammo" % wname) if already_owned else wname
+	if not EconomyManager.spend_points_for_peer(sender_id, cost, label):
+		rpc_wall_buy_denied.rpc_id(sender_id, "INSUFFICIENT_POINTS")
+		return
+
+	_peer_last_buy_msec[sender_id] = now_ms
+	rpc_complete_wall_buy.rpc(sender_id, already_owned, cost)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_complete_wall_buy(buyer_peer_id: int, is_ammo: bool, cost: int) -> void:
+	_trigger_flash(Color(0.36, 1.0, 0.56) if is_ammo else Color(1.0, 0.84, 0.28))
+	if NetworkManager != null and buyer_peer_id == NetworkManager.get_local_peer_id():
+		var local_p: PlayerController = _find_local_player()
+		if local_p != null:
+			if is_ammo:
+				local_p.refill_weapon_by_id(weapon_id)
+				AudioManager.play_ammo_pickup()
+			else:
+				local_p.give_weapon(WeaponCatalog.create_weapon(weapon_id), true)
+				AudioManager.play_wall_buy()
+		weapon_purchased.emit(weapon_id, cost, is_ammo)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_wall_buy_denied(reason: String) -> void:
+	AudioManager.play_ui_error()
+	purchase_denied.emit(weapon_id, reason)
+
+
+func _find_local_player() -> PlayerController:
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return null
+	for node in tree.get_nodes_in_group(&"players"):
+		if node is PlayerController and (node as PlayerController).is_local_player():
+			return node as PlayerController
+	return null
 
 
 func _trigger_flash(color: Color) -> void:

@@ -2,7 +2,8 @@ class_name ZombieEnemy
 extends CharacterBody3D
 
 ## Articulated low-poly zombie with separate Head and Body hitboxes, NavigationAgent3D pathing,
-## obstacle avoidance, hit flash feedback, procedural shambling/attack animation, and melee cooldowns.
+## obstacle avoidance, hit flash feedback, procedural shambling/attack animation, melee cooldowns,
+## and Milestone 5 host-authoritative multiplayer AI + MultiplayerSynchronizer replication.
 
 signal died(zombie: ZombieEnemy, was_headshot: bool)
 
@@ -18,12 +19,27 @@ var attack_hit_reach: float = 2.35
 var attack_cooldown: float = 1.15
 
 var target_player: Node3D
+var last_attacker_peer_id: int = 1
+
+# Synchronized network state (Authority = Peer 1 / Host)
+var sync_position: Vector3 = Vector3.ZERO
+var sync_yaw: float = 0.0
+var sync_speed_ratio: float = 0.0
+var sync_attacking: bool = false
+var sync_is_dead: bool = false
+var sync_death_fall_dir: float = 1.0
+var sync_health: float = 100.0
+var sync_status_mask: int = 0 # Bit 1 = Burn, Bit 2 = Shock, Bit 4 = Cryo
 
 var _is_dead: bool = false
 var _death_timer: float = 0.0
 var _death_fall_dir: float = 1.0
+var _remote_initialized: bool = false
+var _remote_death_applied: bool = false
+var _target_scan_timer: float = 0.0
 
 var _nav_agent: NavigationAgent3D
+var _synchronizer: MultiplayerSynchronizer
 var _repath_timer: float = 0.0
 var _has_safe_velocity: bool = false
 var _safe_velocity: Vector3 = Vector3.ZERO
@@ -68,9 +84,14 @@ var _flashable_materials: Array[StandardMaterial3D] = []
 var _base_colors: Array[Color] = []
 
 
+func _enter_tree() -> void:
+	set_multiplayer_authority(1)
+
+
 func configure_stats(health_val: float, speed_val: float, damage_val: float, player_ref: Node3D) -> void:
 	max_health = health_val
 	current_health = health_val
+	sync_health = health_val
 	move_speed = speed_val
 	attack_damage = damage_val
 	target_player = player_ref
@@ -91,21 +112,44 @@ func _ready() -> void:
 	_build_navigation_agent()
 	_build_articulated_rig()
 	_build_hitboxes()
+	_ensure_synchronizer()
+
+	if _is_authoritative():
+		sync_position = global_position
+		sync_yaw = rotation.y
+		sync_health = current_health
+	else:
+		if _nav_agent != null:
+			_nav_agent.avoidance_enabled = false
+
+
+func _is_authoritative() -> bool:
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		return NetworkManager.is_host()
+	return true
 
 
 func _physics_process(delta: float) -> void:
 	_update_hit_flash(delta)
 
+	if not _is_authoritative():
+		_process_client_proxy(delta)
+		return
+
 	if _is_dead:
 		_update_death_animation(delta)
+		sync_is_dead = true
+		sync_death_fall_dir = _death_fall_dir
 		return
 
 	_update_elemental_statuses(delta)
 	if _is_dead:
+		sync_is_dead = true
 		return
 
 	_update_groan(delta)
 	_update_attack_timers(delta)
+	_refresh_nearest_player_target(delta)
 
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
@@ -121,6 +165,7 @@ func _physics_process(delta: float) -> void:
 		if _visual_rig != null:
 			_visual_rig.position.x = sin(Time.get_ticks_msec() * 0.065) * 0.06
 		move_and_slide()
+		_push_host_sync(0.0)
 		return
 	elif _visual_rig != null and not is_zero_approx(_visual_rig.position.x):
 		_visual_rig.position.x = 0.0
@@ -132,6 +177,7 @@ func _physics_process(delta: float) -> void:
 		velocity.z = _knockback_velocity.z
 		move_and_slide()
 		_update_locomotion_animation(delta, 0.25)
+		_push_host_sync(0.25)
 		return
 
 	var effective_speed: float = get_effective_move_speed()
@@ -174,6 +220,120 @@ func _physics_process(delta: float) -> void:
 
 	var speed_ratio: float = clampf(Vector2(velocity.x, velocity.z).length() / maxf(move_speed, 0.1), 0.0, 1.35)
 	_update_locomotion_animation(delta, speed_ratio)
+	_push_host_sync(speed_ratio)
+
+
+func _push_host_sync(speed_ratio: float) -> void:
+	sync_position = global_position
+	sync_yaw = rotation.y
+	sync_speed_ratio = speed_ratio
+	sync_attacking = _attack_anim_timer > 0.0
+	sync_is_dead = _is_dead
+	sync_death_fall_dir = _death_fall_dir
+	sync_health = current_health
+	var mask: int = 0
+	if _burn_timer > 0.0:
+		mask |= 1
+	if _shock_stun_timer > 0.0:
+		mask |= 2
+	if _cryo_timer > 0.0:
+		mask |= 4
+	sync_status_mask = mask
+
+
+func _process_client_proxy(delta: float) -> void:
+	current_health = sync_health
+
+	if sync_is_dead:
+		if not _remote_death_applied:
+			_remote_death_applied = true
+			_is_dead = true
+			_death_timer = 0.0
+			_death_fall_dir = sync_death_fall_dir
+			_disable_dead_collisions()
+			AudioManager.play_zombie_death(global_position + Vector3(0.0, 1.2, 0.0))
+		_update_death_animation(delta, false)
+		return
+
+	if not _remote_initialized:
+		if sync_position != Vector3.ZERO:
+			global_position = sync_position
+			rotation.y = sync_yaw
+			_remote_initialized = true
+	else:
+		if global_position.distance_to(sync_position) > 8.0:
+			global_position = sync_position
+		else:
+			global_position = global_position.lerp(sync_position, minf(delta * 16.0, 1.0))
+		rotation.y = lerp_angle(rotation.y, sync_yaw, minf(delta * 16.0, 1.0))
+
+	# Mirror status mask visuals on client
+	_burn_timer = 1.0 if (sync_status_mask & 1) != 0 else 0.0
+	_shock_stun_timer = 1.0 if (sync_status_mask & 2) != 0 else 0.0
+	_cryo_timer = 1.0 if (sync_status_mask & 4) != 0 else 0.0
+	if _hit_flash_timer <= 0.0:
+		_refresh_status_tint()
+
+	if _shock_stun_timer > 0.0 and _visual_rig != null:
+		_visual_rig.position.x = sin(Time.get_ticks_msec() * 0.065) * 0.06
+		return
+	elif _visual_rig != null and not is_zero_approx(_visual_rig.position.x):
+		_visual_rig.position.x = 0.0
+
+	if sync_attacking:
+		_attack_anim_timer = maxf(_attack_anim_timer, 0.25)
+	elif _attack_anim_timer > 0.0:
+		_attack_anim_timer = maxf(0.0, _attack_anim_timer - delta)
+
+	_update_locomotion_animation(delta, sync_speed_ratio)
+
+
+## Dynamically selects the closest standing (alive, non-downed) player across all connected peers
+## so zombies reliably target and attack non-host clients as well as the host.
+func _refresh_nearest_player_target(delta: float) -> void:
+	_target_scan_timer -= delta
+	if _target_scan_timer > 0.0 and target_player != null and is_instance_valid(target_player):
+		if not (target_player is PlayerController) or (target_player as PlayerController).is_standing():
+			return
+	_target_scan_timer = 0.35
+
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return
+	var players_nodes: Array[Node] = tree.get_nodes_in_group(&"players")
+	if players_nodes.is_empty():
+		return
+
+	var best_standing: Node3D = null
+	var best_standing_d2: float = INF
+	var best_any: Node3D = null
+	var best_any_d2: float = INF
+
+	for node in players_nodes:
+		if not is_instance_valid(node) or not (node is Node3D):
+			continue
+		var p3d := node as Node3D
+		var d2: float = global_position.distance_squared_to(p3d.global_position)
+		if p3d is PlayerController:
+			var pc := p3d as PlayerController
+			if pc.is_dead:
+				continue
+			if pc.is_standing():
+				if d2 < best_standing_d2:
+					best_standing_d2 = d2
+					best_standing = pc
+			elif d2 < best_any_d2:
+				best_any_d2 = d2
+				best_any = pc
+		else:
+			if d2 < best_standing_d2:
+				best_standing_d2 = d2
+				best_standing = p3d
+
+	if best_standing != null:
+		target_player = best_standing
+	elif best_any != null:
+		target_player = best_any
 
 
 func get_effective_move_speed() -> float:
@@ -183,7 +343,7 @@ func get_effective_move_speed() -> float:
 
 
 func apply_burn(dps: float = 20.0, duration: float = 4.0) -> void:
-	if _is_dead:
+	if _is_dead or not _is_authoritative():
 		return
 	_burn_dps = maxf(_burn_dps, dps)
 	_burn_timer = maxf(_burn_timer, duration)
@@ -191,17 +351,17 @@ func apply_burn(dps: float = 20.0, duration: float = 4.0) -> void:
 
 
 func apply_shock(stun_duration: float = 1.8, arc_damage: float = 0.0) -> void:
-	if _is_dead:
+	if _is_dead or not _is_authoritative():
 		return
 	_shock_stun_timer = maxf(_shock_stun_timer, stun_duration)
 	_attack_windup_pending = false
 	_refresh_status_tint()
 	if arc_damage > 0.0:
-		receive_damage(arc_damage, 1.0, false, global_position + Vector3(0.0, 1.0, 0.0), Vector3.UP)
+		receive_damage(arc_damage, 1.0, false, global_position + Vector3(0.0, 1.0, 0.0), Vector3.UP, last_attacker_peer_id)
 
 
 func apply_cryo(slow_factor: float = 0.55, duration: float = 4.5) -> void:
-	if _is_dead:
+	if _is_dead or not _is_authoritative():
 		return
 	_cryo_slow_factor = maxf(_cryo_slow_factor, slow_factor)
 	_cryo_timer = maxf(_cryo_timer, duration)
@@ -225,15 +385,22 @@ func receive_damage(
 	zone_multiplier: float,
 	was_headshot: bool,
 	hit_point: Vector3,
-	hit_normal: Vector3
+	hit_normal: Vector3,
+	attacker_peer_id: int = 1
 ) -> Dictionary:
-	if _is_dead:
+	if _is_dead or not _is_authoritative():
 		return {"hit": false, "is_headshot": false, "is_kill": false, "damage": 0.0}
 
+	last_attacker_peer_id = attacker_peer_id
 	var cryo_mult: float = 1.25 if _cryo_timer > 0.0 else 1.0
 	var total_damage: float = base_damage * zone_multiplier * cryo_mult
 	current_health -= total_damage
-	_trigger_hit_flash(was_headshot)
+	sync_health = current_health
+
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		rpc_play_hit_flash.rpc(was_headshot)
+	else:
+		_trigger_hit_flash(was_headshot)
 
 	# Slight physical stagger on headshots so precision shots feel impactful
 	if was_headshot and current_health > 0.0:
@@ -254,6 +421,11 @@ func receive_damage(
 		"is_kill": killed,
 		"damage": total_damage,
 	}
+
+
+@rpc("authority", "call_local", "unreliable")
+func rpc_play_hit_flash(was_headshot: bool) -> void:
+	_trigger_hit_flash(was_headshot)
 
 
 func is_alive() -> bool:
@@ -311,7 +483,9 @@ func _deliver_melee_hit() -> void:
 	var to_player: Vector3 = target_player.global_position - global_position
 	var flat_dist: float = Vector2(to_player.x, to_player.z).length()
 	if flat_dist <= attack_hit_reach and absf(to_player.y) < 1.8:
-		if target_player.has_method("take_damage"):
+		if target_player.has_method("apply_server_damage"):
+			target_player.call("apply_server_damage", attack_damage, global_position)
+		elif target_player.has_method("take_damage"):
 			target_player.call("take_damage", attack_damage, global_position)
 
 
@@ -326,14 +500,20 @@ func _update_groan(delta: float) -> void:
 
 func _enter_death_state(was_headshot: bool, hit_normal: Vector3) -> void:
 	_is_dead = true
+	sync_is_dead = true
 	_death_timer = 0.0
 	_attack_windup_pending = false
 
-	# Determine collapse fall direction (backward if shot from front)
 	var forward: Vector3 = global_transform.basis.z
 	_death_fall_dir = -1.0 if hit_normal.dot(forward) >= 0.0 else 1.0
+	sync_death_fall_dir = _death_fall_dir
 
-	# Immediately disable body & hitboxes so dead zombies never absorb bullets or block pathing
+	_disable_dead_collisions()
+	AudioManager.play_zombie_death(global_position + Vector3(0.0, 1.2, 0.0))
+	died.emit(self, was_headshot)
+
+
+func _disable_dead_collisions() -> void:
 	collision_layer = 0
 	collision_mask = 0
 	if _body_collider != null:
@@ -347,11 +527,8 @@ func _enter_death_state(was_headshot: bool, hit_normal: Vector3) -> void:
 	if _nav_agent != null:
 		_nav_agent.avoidance_enabled = false
 
-	AudioManager.play_zombie_death(global_position + Vector3(0.0, 1.2, 0.0))
-	died.emit(self, was_headshot)
 
-
-func _update_death_animation(delta: float) -> void:
+func _update_death_animation(delta: float, allow_queue_free: bool = true) -> void:
 	_death_timer += delta
 	var collapse_t: float = clampf(_death_timer / 0.38, 0.0, 1.0)
 	var eased: float = collapse_t * collapse_t
@@ -361,7 +538,7 @@ func _update_death_animation(delta: float) -> void:
 	if _death_timer > 1.35:
 		var sink_t: float = clampf((_death_timer - 1.35) / 0.55, 0.0, 1.0)
 		_visual_rig.position.y = lerpf(0.16, -0.95, sink_t)
-	if _death_timer >= 1.95:
+	if allow_queue_free and _death_timer >= 1.95:
 		queue_free()
 
 
@@ -402,11 +579,11 @@ func _update_elemental_statuses(delta: float) -> void:
 		if _burn_tick_accum >= 0.45:
 			var tick_dmg: float = _burn_dps * _burn_tick_accum
 			_burn_tick_accum = 0.0
-			var res: Dictionary = receive_damage(tick_dmg, 1.0, false, global_position + Vector3(0.0, 1.0, 0.0), Vector3.UP)
+			var res: Dictionary = receive_damage(tick_dmg, 1.0, false, global_position + Vector3(0.0, 1.0, 0.0), Vector3.UP, last_attacker_peer_id)
 			if bool(res.get("is_kill", false)):
 				var eco: Node = get_node_or_null("/root/EconomyManager")
 				if eco != null and eco.has_method("award_body_kill"):
-					eco.call("award_body_kill")
+					eco.call("award_body_kill", last_attacker_peer_id)
 				return
 		if _burn_timer <= 0.0:
 			_burn_dps = 0.0
@@ -449,13 +626,11 @@ func _update_locomotion_animation(delta: float, speed_ratio: float) -> void:
 	_left_leg_pivot.rotation.x = leg_swing
 	_right_leg_pivot.rotation.x = -leg_swing
 
-	# Shambling hunch + lateral lurch
 	_torso_pivot.rotation.z = sin(_anim_phase) * 0.085 * speed_ratio
 	_torso_pivot.rotation.x = 0.16 + absf(cos(_anim_phase)) * 0.06 * speed_ratio
 	_head_pivot.rotation.z = -sin(_anim_phase) * 0.11
 	_head_pivot.rotation.x = -0.10 + sin(_anim_phase * 2.0) * 0.04
 
-	# Outstretched arms (+ melee swipe lunge when attacking)
 	var base_arm_pitch: float = -1.28 + sin(_anim_phase) * 0.16 * speed_ratio
 	if _attack_anim_timer > 0.0:
 		var swipe_u: float = 1.0 - (_attack_anim_timer / 0.48)
@@ -466,6 +641,32 @@ func _update_locomotion_animation(delta: float, speed_ratio: float) -> void:
 	else:
 		_left_arm_pivot.rotation.x = base_arm_pitch
 		_right_arm_pivot.rotation.x = base_arm_pitch + 0.12
+
+
+func _ensure_synchronizer() -> void:
+	_synchronizer = get_node_or_null("MultiplayerSynchronizer") as MultiplayerSynchronizer
+	if _synchronizer == null:
+		_synchronizer = MultiplayerSynchronizer.new()
+		_synchronizer.name = "MultiplayerSynchronizer"
+		_synchronizer.root_path = NodePath("..")
+		_synchronizer.replication_interval = 0.05
+		_synchronizer.delta_interval = 0.05
+		var config := SceneReplicationConfig.new()
+		for prop in [
+			NodePath(":sync_position"),
+			NodePath(":sync_yaw"),
+			NodePath(":sync_speed_ratio"),
+			NodePath(":sync_attacking"),
+			NodePath(":sync_is_dead"),
+			NodePath(":sync_death_fall_dir"),
+			NodePath(":sync_health"),
+			NodePath(":sync_status_mask"),
+		]:
+			config.add_property(prop)
+			config.property_set_replication_mode(prop, SceneReplicationConfig.REPLICATION_MODE_ALWAYS)
+		_synchronizer.replication_config = config
+		add_child(_synchronizer)
+	_synchronizer.set_multiplayer_authority(1)
 
 
 func _build_collision() -> void:
@@ -500,7 +701,6 @@ func _build_articulated_rig() -> void:
 	_visual_rig.name = "VisualRig"
 	add_child(_visual_rig)
 
-	# Per-zombie low-poly palette variation so waves look distinct
 	var skin_hue_shift: float = _rng.randf_range(-0.04, 0.04)
 	var mat_skin := MeshBuilder.create_flat_material(Color(0.44 + skin_hue_shift, 0.54, 0.40), 0.90, 0.02)
 	var coat_choices: Array[Color] = [
@@ -518,16 +718,12 @@ func _build_articulated_rig() -> void:
 	_register_flash_mat(mat_coat)
 	_register_flash_mat(mat_pants)
 
-	# Pelvis / waist
 	MeshBuilder.add_mesh_part(
-		_visual_rig,
-		"Pelvis",
+		_visual_rig, "Pelvis",
 		MeshBuilder.create_faceted_box(Vector3(0.48, 0.22, 0.28)),
-		mat_pants,
-		Vector3(0.0, 0.84, 0.0)
+		mat_pants, Vector3(0.0, 0.84, 0.0)
 	)
 
-	# Legs
 	_left_leg_pivot = Node3D.new()
 	_left_leg_pivot.name = "LeftLegPivot"
 	_left_leg_pivot.position = Vector3(-0.15, 0.78, 0.0)
@@ -540,7 +736,6 @@ func _build_articulated_rig() -> void:
 	_visual_rig.add_child(_right_leg_pivot)
 	MeshBuilder.add_mesh_part(_right_leg_pivot, "RightLeg", MeshBuilder.create_faceted_box(Vector3(0.18, 0.78, 0.20)), mat_pants, Vector3(0.0, -0.39, 0.0))
 
-	# Upper torso pivot
 	_torso_pivot = Node3D.new()
 	_torso_pivot.name = "TorsoPivot"
 	_torso_pivot.position = Vector3(0.0, 0.92, 0.0)
@@ -549,7 +744,6 @@ func _build_articulated_rig() -> void:
 	MeshBuilder.add_mesh_part(_torso_pivot, "Chest", MeshBuilder.create_faceted_box(Vector3(0.56, 0.56, 0.30)), mat_coat, Vector3(0.0, 0.28, 0.0))
 	MeshBuilder.add_mesh_part(_torso_pivot, "Shoulders", MeshBuilder.create_faceted_box(Vector3(0.68, 0.16, 0.32)), mat_coat, Vector3(0.0, 0.50, 0.0))
 
-	# Articulated Head pivot (faces +Z locally to match atan2(dir.x, dir.z))
 	_head_pivot = Node3D.new()
 	_head_pivot.name = "HeadPivot"
 	_head_pivot.position = Vector3(0.0, 0.60, 0.03)
@@ -557,12 +751,10 @@ func _build_articulated_rig() -> void:
 
 	MeshBuilder.add_mesh_part(_head_pivot, "Cranium", MeshBuilder.create_faceted_box(Vector3(0.36, 0.36, 0.36)), mat_skin, Vector3(0.0, 0.20, 0.0))
 	MeshBuilder.add_mesh_part(_head_pivot, "Jaw", MeshBuilder.create_faceted_box(Vector3(0.28, 0.12, 0.28)), mat_skin, Vector3(0.0, 0.04, 0.05))
-	# Glowing eyes on +Z front face so zombies read unmistakably in dark fog
 	var eye_mesh := MeshBuilder.create_faceted_box(Vector3(0.075, 0.055, 0.04))
 	MeshBuilder.add_mesh_part(_head_pivot, "EyeL", eye_mesh, mat_eyes, Vector3(-0.085, 0.22, 0.18), Vector3.ZERO, false)
 	MeshBuilder.add_mesh_part(_head_pivot, "EyeR", eye_mesh, mat_eyes, Vector3(0.085, 0.22, 0.18), Vector3.ZERO, false)
 
-	# Outstretched Arms
 	_left_arm_pivot = Node3D.new()
 	_left_arm_pivot.name = "LeftArmPivot"
 	_left_arm_pivot.position = Vector3(-0.39, 0.48, 0.0)
@@ -579,7 +771,6 @@ func _build_articulated_rig() -> void:
 
 
 func _build_hitboxes() -> void:
-	# Dedicated Head hitbox attached directly to HeadPivot so it tracks head bob accurately
 	_head_hitbox = ZombieHitbox.new()
 	_head_hitbox.name = "HeadHitbox"
 	_head_hitbox.configure(self, ZombieHitbox.HitZone.HEAD, HEADSHOT_MULTIPLIER)
@@ -591,7 +782,6 @@ func _build_hitboxes() -> void:
 	_head_hitbox.add_child(head_col)
 	_head_pivot.add_child(_head_hitbox)
 
-	# Dedicated Body hitbox covering torso & legs
 	_body_hitbox = ZombieHitbox.new()
 	_body_hitbox.name = "BodyHitbox"
 	_body_hitbox.configure(self, ZombieHitbox.HitZone.BODY, 1.0)

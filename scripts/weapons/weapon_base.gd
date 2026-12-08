@@ -11,6 +11,7 @@ signal reload_state_changed(is_reloading: bool, progress: float)
 signal fired(recoil_pitch: float, recoil_yaw: float, spread_kick: float)
 signal hit_confirmed(is_headshot: bool, is_kill: bool, damage: float)
 signal upgraded_changed(pap_tier: int, elemental_mod: StringName)
+signal network_shot_fired(payload: Dictionary)
 
 const ELEMENTAL_MODS: Array[StringName] = [&"fire", &"shock", &"cryo"]
 
@@ -367,14 +368,19 @@ func _perform_hitscan(camera: Camera3D, move_factor: float) -> void:
 	var base_spread: float = hip_spread_rad + move_spread_rad * clampf(move_factor, 0.0, 1.5)
 	var per_pellet_dmg: float = damage / float(pellets) if pellets > 1 else damage
 
+	var is_mp: bool = NetworkManager != null and NetworkManager.is_multiplayer_active()
+	var directions := PackedVector3Array()
+	var first_tracer_end: Vector3 = origin + forward * range_meters
+
 	# Aggregate per-zombie outcomes across pellets so a shotgun blast awards accurate hit/kill points
 	var hit_zombies: Dictionary = {} # ZombieEnemy -> { "is_head": bool, "is_kill": bool, "damage": float, "pos": Vector3 }
 
-	for _p in range(pellets):
+	for p_idx in range(pellets):
 		var total_spread: float = base_spread + pellet_spread_rad
 		var spread_x: float = _rng.randf_range(-total_spread, total_spread)
 		var spread_y: float = _rng.randf_range(-total_spread, total_spread)
 		var shot_dir: Vector3 = (forward + right * spread_x + up * spread_y).normalized()
+		directions.append(shot_dir)
 		var end_point: Vector3 = origin + shot_dir * range_meters
 
 		var query := PhysicsRayQueryParameters3D.create(origin, end_point)
@@ -391,7 +397,14 @@ func _perform_hitscan(camera: Camera3D, move_factor: float) -> void:
 			var collider: Object = hit["collider"]
 			tracer_end = hit_pos
 
-			if collider is ZombieHitbox:
+			if is_mp:
+				# In multiplayer, show immediate local impact VFX; authoritative damage is validated via server RPC!
+				if collider is ZombieHitbox:
+					var hb := collider as ZombieHitbox
+					_spawn_impact_burst(hit_pos, Color(1.0, 0.72, 0.20) if hb.is_headshot() else Color(0.88, 0.22, 0.16), 0.14 if hb.is_headshot() else 0.10)
+				else:
+					_spawn_impact_burst(hit_pos + hit_normal * 0.02, tracer_color if is_wonder_weapon else Color(1.0, 0.85, 0.48), 0.18 if splash_radius > 0.0 else 0.09)
+			elif collider is ZombieHitbox:
 				var hitbox := collider as ZombieHitbox
 				var z_node: Node3D = hitbox.owner_zombie
 				var result: Dictionary = hitbox.apply_hit(per_pellet_dmg, hit_pos, hit_normal)
@@ -420,9 +433,29 @@ func _perform_hitscan(camera: Camera3D, move_factor: float) -> void:
 				if splash_radius > 0.0:
 					_apply_splash_damage(hit_pos, null)
 
+		if p_idx == 0:
+			first_tracer_end = tracer_end
 		_spawn_tracer(tracer_start, tracer_end)
 
-	# Emit consolidated hit feedback & apply Elemental Ammo modifications
+	if is_mp:
+		network_shot_fired.emit({
+			"origin": origin,
+			"directions": directions,
+			"muzzle_pos": tracer_start,
+			"first_tracer_end": first_tracer_end,
+			"weapon_id": weapon_id,
+			"damage": damage,
+			"range_meters": range_meters,
+			"pap_tier": pack_a_punch_tier,
+			"elemental_mod": elemental_mod,
+			"splash_radius": splash_radius,
+			"chain_targets": chain_targets,
+			"tracer_color": tracer_color,
+			"is_wonder_weapon": is_wonder_weapon,
+		})
+		return
+
+	# Single-player: Emit consolidated hit feedback & apply Elemental Ammo modifications
 	var played_head_ping: bool = false
 	var played_hitmarker: bool = false
 	for z_key in hit_zombies.keys():

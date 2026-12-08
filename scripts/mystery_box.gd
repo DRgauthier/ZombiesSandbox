@@ -36,6 +36,7 @@ var rolled_weapon_id: StringName = &""
 var force_teddy_next_roll: bool = false
 
 var _active_user: Node = null
+var _active_user_peer_id: int = -1
 var _state_timer: float = 0.0
 var _cycle_timer: float = 0.0
 var _lid_angle_deg: float = 0.0
@@ -94,7 +95,8 @@ func get_interaction_prompt(player: Node) -> String:
 		BoxState.ROLLING:
 			return "Mystery Box cycling..."
 		BoxState.READY_FOR_PICKUP:
-			if _active_user != null and player != _active_user:
+			var p_id: int = (player as PlayerController).peer_id if (player is PlayerController) else 1
+			if (_active_user != null and player != _active_user) or (_active_user_peer_id > 0 and p_id != _active_user_peer_id):
 				return "Mystery Box reserved by another survivor..."
 			var wname: String = WeaponCatalog.get_weapon_name(rolled_weapon_id)
 			var secs: int = maxi(1, int(ceil(_state_timer)))
@@ -110,7 +112,14 @@ func interact(player: Node) -> Dictionary:
 	if player == null or not is_instance_valid(player):
 		return {"success": false, "reason": "NO_PLAYER"}
 
-	# Lock out multiple simultaneous users while box is active
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		var owned_ids: Array[StringName] = []
+		if player is PlayerController:
+			owned_ids = (player as PlayerController).get_owned_weapon_ids()
+		rpc_request_box_interact.rpc_id(1, owned_ids)
+		return {"success": true, "mode": "pending_rpc"}
+
+	# Single-player direct path
 	if state == BoxState.ROLLING or state == BoxState.TEDDY_BEAR or state == BoxState.RELOCATING:
 		AudioManager.play_ui_error()
 		return {"success": false, "reason": "BOX_BUSY"}
@@ -121,7 +130,6 @@ func interact(player: Node) -> Dictionary:
 			return {"success": false, "reason": "LOCKED_TO_OTHER_PLAYER"}
 		return _claim_rolled_weapon(player)
 
-	# State is IDLE -> Start a new 950-point roll
 	var eco: Node = get_node_or_null("/root/EconomyManager")
 	if eco == null:
 		return {"success": false, "reason": "NO_ECONOMY"}
@@ -132,6 +140,130 @@ func interact(player: Node) -> Dictionary:
 
 	_begin_roll(player)
 	return {"success": true, "mode": "roll_started", "cost": ROLL_COST}
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_box_interact(owned_weapon_ids: Array) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id <= 0:
+		sender_id = 1
+
+	if state == BoxState.ROLLING or state == BoxState.TEDDY_BEAR or state == BoxState.RELOCATING:
+		rpc_box_error.rpc_id(sender_id)
+		return
+
+	if state == BoxState.READY_FOR_PICKUP:
+		if _active_user_peer_id > 0 and sender_id != _active_user_peer_id:
+			rpc_box_error.rpc_id(sender_id)
+			return
+		var claimed: StringName = rolled_weapon_id
+		rpc_sync_box_claimed.rpc(sender_id, claimed)
+		return
+
+	# IDLE -> validate and deduct 950 PTS for sender_id only
+	if not EconomyManager.spend_points_for_peer(sender_id, ROLL_COST, "Mystery Box"):
+		rpc_box_error.rpc_id(sender_id)
+		return
+
+	var excluded: Array[StringName] = []
+	for wid in owned_weapon_ids:
+		excluded.append(StringName(wid))
+	var chosen_id: StringName = WeaponCatalog.roll_mystery_box_weapon(_rng, excluded)
+	rpc_sync_box_roll_started.rpc(sender_id, chosen_id)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_box_error() -> void:
+	AudioManager.play_ui_error()
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_box_roll_started(roller_peer_id: int, chosen_weapon_id: StringName) -> void:
+	_active_user_peer_id = roller_peer_id
+	_active_user = _find_player_by_peer_id(roller_peer_id)
+	state = BoxState.ROLLING
+	_state_timer = ROLL_DURATION
+	_cycle_timer = 0.0
+	rolls_at_current_spot += 1
+	rolled_weapon_id = chosen_weapon_id
+
+	_show_cycle_weapon(_pick_random_cycle_weapon())
+	if _display_pivot != null:
+		_display_pivot.position = Vector3(0.0, 0.56, 0.0)
+		_display_pivot.rotation = Vector3.ZERO
+	AudioManager.play_mystery_box_jingle(global_position, true)
+	_update_status_label()
+	roll_started.emit(_active_user)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_box_revealed(chosen_weapon_id: StringName) -> void:
+	rolled_weapon_id = chosen_weapon_id
+	state = BoxState.READY_FOR_PICKUP
+	_state_timer = CLAIM_DURATION
+	_show_cycle_weapon(rolled_weapon_id)
+	if _display_pivot != null:
+		_display_pivot.position.y = 1.66
+	AudioManager.play_mystery_box_reveal(global_position, true)
+	_update_status_label()
+	weapon_revealed.emit(
+		rolled_weapon_id,
+		WeaponCatalog.get_weapon_name(rolled_weapon_id),
+		WeaponCatalog.is_wonder_weapon_id(rolled_weapon_id)
+	)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_box_claimed(claimer_peer_id: int, claimed_id: StringName) -> void:
+	var wname: String = WeaponCatalog.get_weapon_name(claimed_id)
+	var claimer: PlayerController = _find_player_by_peer_id(claimer_peer_id)
+	if NetworkManager != null and claimer_peer_id == NetworkManager.get_local_peer_id() and claimer != null:
+		claimer.give_weapon(WeaponCatalog.create_weapon(claimed_id), true)
+		AudioManager.play_purchase_confirm()
+	_reset_to_idle()
+	weapon_claimed.emit(claimed_id, wname, claimer)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_box_expired(expired_id: StringName) -> void:
+	_reset_to_idle()
+	roll_expired.emit(expired_id)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_box_teddy(target_spawn_index: int) -> void:
+	state = BoxState.TEDDY_BEAR
+	_state_timer = TEDDY_LAUGH_DURATION
+	rolled_weapon_id = &""
+	_pending_spawn_index = target_spawn_index
+	_show_teddy_bear()
+	AudioManager.play_teddy_laugh(global_position, true)
+	_update_status_label()
+	var target_pos: Vector3 = _spawn_points[_pending_spawn_index].origin if (_pending_spawn_index >= 0 and _pending_spawn_index < _spawn_points.size()) else global_position
+	teddy_bear_triggered.emit(global_position, target_pos)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_box_relocated(new_spawn_index: int) -> void:
+	if new_spawn_index >= 0 and new_spawn_index < _spawn_points.size():
+		_current_spawn_index = new_spawn_index
+		global_transform = _spawn_points[_current_spawn_index]
+	_pending_spawn_index = -1
+	rolls_at_current_spot = 0
+	_reset_to_idle()
+	box_relocated.emit(_current_spawn_index, global_position)
+
+
+func _find_player_by_peer_id(pid: int) -> PlayerController:
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return null
+	for node in tree.get_nodes_in_group(&"players"):
+		if node is PlayerController and (node as PlayerController).peer_id == pid:
+			return node as PlayerController
+	return null
 
 
 func _process(delta: float) -> void:
@@ -188,7 +320,33 @@ func _process_rolling(delta: float) -> void:
 		_show_cycle_weapon(_pick_random_cycle_weapon())
 
 	if _state_timer <= 0.0:
-		_finish_roll_cycle()
+		if NetworkManager != null and NetworkManager.is_multiplayer_active():
+			if NetworkManager.is_host():
+				_finish_roll_cycle_host_mp()
+		else:
+			_finish_roll_cycle()
+
+
+func _finish_roll_cycle_host_mp() -> void:
+	var can_move: bool = _spawn_points.size() >= 2
+	var teddy_chance: float = 0.0
+	if can_move and rolls_at_current_spot >= TEDDY_MIN_ROLLS:
+		teddy_chance = minf(TEDDY_BASE_CHANCE + float(rolls_at_current_spot - TEDDY_MIN_ROLLS) * 0.04, 0.35)
+	var trigger_teddy: bool = force_teddy_next_roll or (can_move and _rng.randf() < teddy_chance)
+	force_teddy_next_roll = false
+
+	if trigger_teddy:
+		var target_idx: int = _current_spawn_index
+		if _spawn_points.size() >= 2:
+			var candidates: Array[int] = []
+			for i in range(_spawn_points.size()):
+				if i != _current_spawn_index:
+					candidates.append(i)
+			target_idx = candidates[_rng.randi() % candidates.size()]
+		rpc_sync_box_teddy.rpc(target_idx)
+		return
+
+	rpc_sync_box_revealed.rpc(rolled_weapon_id)
 
 
 func _finish_roll_cycle() -> void:
@@ -232,8 +390,12 @@ func _process_ready_for_pickup(delta: float) -> void:
 
 	if _state_timer <= 0.0:
 		var expired_id: StringName = rolled_weapon_id
-		_reset_to_idle()
-		roll_expired.emit(expired_id)
+		if NetworkManager != null and NetworkManager.is_multiplayer_active():
+			if NetworkManager.is_host():
+				rpc_sync_box_expired.rpc(expired_id)
+		else:
+			_reset_to_idle()
+			roll_expired.emit(expired_id)
 
 
 func _claim_rolled_weapon(player: Node) -> Dictionary:
@@ -295,18 +457,23 @@ func _process_teddy_bear(delta: float) -> void:
 func _process_relocating(delta: float) -> void:
 	_state_timer -= delta
 	if _state_timer <= 0.0:
-		if _pending_spawn_index >= 0 and _pending_spawn_index < _spawn_points.size():
-			_current_spawn_index = _pending_spawn_index
-			global_transform = _spawn_points[_current_spawn_index]
-		_pending_spawn_index = -1
-		rolls_at_current_spot = 0
-		_reset_to_idle()
-		box_relocated.emit(_current_spawn_index, global_position)
+		if NetworkManager != null and NetworkManager.is_multiplayer_active():
+			if NetworkManager.is_host():
+				rpc_sync_box_relocated.rpc(_pending_spawn_index)
+		else:
+			if _pending_spawn_index >= 0 and _pending_spawn_index < _spawn_points.size():
+				_current_spawn_index = _pending_spawn_index
+				global_transform = _spawn_points[_current_spawn_index]
+			_pending_spawn_index = -1
+			rolls_at_current_spot = 0
+			_reset_to_idle()
+			box_relocated.emit(_current_spawn_index, global_position)
 
 
 func _reset_to_idle() -> void:
 	state = BoxState.IDLE
 	_active_user = null
+	_active_user_peer_id = -1
 	rolled_weapon_id = &""
 	_state_timer = 0.0
 	_clear_display_mesh()

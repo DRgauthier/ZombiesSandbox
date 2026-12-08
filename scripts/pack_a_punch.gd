@@ -27,7 +27,11 @@ const INTERACT_RADIUS: float = 3.3
 
 var state: MachineState = MachineState.IDLE
 var _active_user: Node = null
+var _active_user_peer_id: int = -1
 var _stored_weapon: WeaponBase = null
+var _stored_weapon_id: StringName = &""
+var _stored_pap_tier: int = 0
+var _stored_elemental_mod: StringName = &""
 var _is_repack: bool = false
 var _state_timer: float = 0.0
 var _spark_timer: float = 0.0
@@ -55,7 +59,6 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	# Prevent orphan node leaks if the zone unloads while a weapon is held inside the machine
 	if _stored_weapon != null and is_instance_valid(_stored_weapon) and not _stored_weapon.is_inside_tree():
 		_stored_weapon.free()
 		_stored_weapon = null
@@ -84,18 +87,39 @@ func get_interaction_prompt(player: PlayerController) -> String:
 		MachineState.PROCESSING:
 			return "Pack-a-Punch forging... (%.1fs)" % maxf(_state_timer, 0.0)
 		MachineState.READY_FOR_PICKUP:
-			if _active_user != null and player != _active_user:
+			var p_id: int = player.peer_id if player != null else 1
+			if (_active_user != null and player != _active_user) or (_active_user_peer_id > 0 and p_id != _active_user_peer_id):
 				return "Pack-a-Punch reserved..."
-			var wname: String = _stored_weapon.get_hud_display_name() if (_stored_weapon != null and is_instance_valid(_stored_weapon)) else "UPGRADED WEAPON"
+			var wname: String = _get_stored_display_name()
 			var secs: int = maxi(1, int(ceil(_state_timer)))
 			return "Press [F] to take %s (%ds)" % [wname, secs]
 	return ""
+
+
+func _get_stored_display_name() -> String:
+	if _stored_weapon != null and is_instance_valid(_stored_weapon):
+		return _stored_weapon.get_hud_display_name()
+	if _stored_weapon_id != &"":
+		var base_n: String = WeaponCatalog.get_weapon_name(_stored_weapon_id)
+		if _stored_elemental_mod != &"":
+			return "%s [%s]" % [base_n, WeaponBase.get_elemental_label(_stored_elemental_mod)]
+		return "%s (PaP)" % base_n
+	return "UPGRADED WEAPON"
 
 
 func interact(player: PlayerController) -> Dictionary:
 	if player == null or not is_instance_valid(player):
 		return {"success": false, "reason": "NO_PLAYER"}
 
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		var eq: WeaponBase = player.get_current_weapon()
+		var wid: StringName = eq.weapon_id if (eq != null and is_instance_valid(eq)) else &""
+		var tier: int = eq.pack_a_punch_tier if (eq != null and is_instance_valid(eq)) else 0
+		var elem: StringName = eq.elemental_mod if (eq != null and is_instance_valid(eq)) else &""
+		rpc_request_pap_interact.rpc_id(1, wid, tier, elem)
+		return {"success": true, "mode": "pending_rpc"}
+
+	# Single-player direct path
 	if state == MachineState.PROCESSING:
 		AudioManager.play_ui_error()
 		return {"success": false, "reason": "MACHINE_BUSY"}
@@ -106,7 +130,6 @@ func interact(player: PlayerController) -> Dictionary:
 			return {"success": false, "reason": "LOCKED_TO_OTHER_PLAYER"}
 		return _claim_upgraded_weapon(player)
 
-	# State is IDLE -> Inspect equipped weapon
 	var equipped: WeaponBase = player.get_current_weapon()
 	if equipped == null or not is_instance_valid(equipped):
 		AudioManager.play_ui_error()
@@ -123,15 +146,17 @@ func interact(player: PlayerController) -> Dictionary:
 		AudioManager.play_ui_error()
 		return {"success": false, "reason": "INSUFFICIENT_POINTS", "cost": cost}
 
-	# Take the equipped weapon from the player's hands cleanly
 	var taken_weapon: WeaponBase = player.take_equipped_weapon_for_upgrade()
 	if taken_weapon == null:
-		# Safety refund if detach somehow failed
 		eco.call("add_points", cost, "REFUND")
 		return {"success": false, "reason": "DETACH_FAILED"}
 
 	_active_user = player
+	_active_user_peer_id = player.peer_id
 	_stored_weapon = taken_weapon
+	_stored_weapon_id = taken_weapon.weapon_id
+	_stored_pap_tier = taken_weapon.pack_a_punch_tier
+	_stored_elemental_mod = taken_weapon.elemental_mod
 	_is_repack = is_repack
 	state = MachineState.PROCESSING
 	_state_timer = PROCESS_DURATION
@@ -150,6 +175,142 @@ func interact(player: PlayerController) -> Dictionary:
 		"cost": cost,
 		"weapon_name": taken_weapon.display_name,
 	}
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_pap_interact(weapon_id: StringName, pap_tier: int, elem_mod: StringName) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id <= 0:
+		sender_id = 1
+
+	if state == MachineState.PROCESSING:
+		rpc_pap_error.rpc_id(sender_id)
+		return
+
+	if state == MachineState.READY_FOR_PICKUP:
+		if _active_user_peer_id > 0 and sender_id != _active_user_peer_id:
+			rpc_pap_error.rpc_id(sender_id)
+			return
+		rpc_sync_pap_claimed.rpc(sender_id, _stored_weapon_id, _stored_pap_tier, _stored_elemental_mod)
+		return
+
+	if weapon_id == &"":
+		rpc_pap_error.rpc_id(sender_id)
+		return
+
+	var is_repack: bool = pap_tier >= 1
+	var cost: int = REPACK_COST if is_repack else BASE_UPGRADE_COST
+	var wname: String = WeaponCatalog.get_weapon_name(weapon_id)
+	var item_label: String = ("Re-Pack %s" % wname) if is_repack else ("Pack-a-Punch %s" % wname)
+	if not EconomyManager.spend_points_for_peer(sender_id, cost, item_label):
+		rpc_pap_error.rpc_id(sender_id)
+		return
+
+	rpc_sync_pap_started.rpc(sender_id, weapon_id, pap_tier, elem_mod, is_repack, cost)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_pap_error() -> void:
+	AudioManager.play_ui_error()
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_pap_started(
+	user_peer_id: int,
+	weapon_id: StringName,
+	pap_tier: int,
+	elem_mod: StringName,
+	is_repack: bool,
+	cost: int
+) -> void:
+	_active_user_peer_id = user_peer_id
+	_active_user = _find_player_by_peer_id(user_peer_id)
+	_stored_weapon_id = weapon_id
+	_stored_pap_tier = pap_tier
+	_stored_elemental_mod = elem_mod
+	_is_repack = is_repack
+	state = MachineState.PROCESSING
+	_state_timer = PROCESS_DURATION
+	_spark_timer = 0.0
+
+	if NetworkManager != null and user_peer_id == NetworkManager.get_local_peer_id() and _active_user is PlayerController:
+		_stored_weapon = (_active_user as PlayerController).take_equipped_weapon_for_upgrade()
+
+	_show_slot_display(weapon_id, pap_tier, elem_mod)
+	if _weapon_slot_pivot != null:
+		_weapon_slot_pivot.position = Vector3(0.0, 1.32, 0.72)
+
+	AudioManager.play_pap_process(global_position, true)
+	_update_status_label()
+	upgrade_started.emit(WeaponCatalog.get_weapon_name(weapon_id), is_repack, cost)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_pap_completed(
+	weapon_id: StringName,
+	new_pap_tier: int,
+	new_elem: StringName,
+	is_repack: bool
+) -> void:
+	_stored_weapon_id = weapon_id
+	_stored_pap_tier = new_pap_tier
+	_stored_elemental_mod = new_elem
+	if _stored_weapon != null and is_instance_valid(_stored_weapon):
+		if is_repack:
+			_stored_weapon.apply_elemental_repack(new_elem)
+		else:
+			_stored_weapon.apply_pack_a_punch()
+	state = MachineState.READY_FOR_PICKUP
+	_state_timer = CLAIM_TIMEOUT
+	_show_slot_display(_stored_weapon_id, _stored_pap_tier, _stored_elemental_mod)
+	if _weapon_slot_pivot != null:
+		_weapon_slot_pivot.position = Vector3(0.0, 1.34, 0.72)
+	for _i in range(6):
+		_spawn_forge_spark()
+	AudioManager.play_pap_ready(global_position, true)
+	_update_status_label()
+	upgrade_completed.emit(_get_stored_display_name(), is_repack, _stored_elemental_mod)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_pap_claimed(claimer_peer_id: int, weapon_id: StringName, pap_tier: int, elem: StringName) -> void:
+	var claimer: PlayerController = _find_player_by_peer_id(claimer_peer_id)
+	var claimed_weapon: WeaponBase = null
+	if NetworkManager != null and claimer_peer_id == NetworkManager.get_local_peer_id() and claimer != null:
+		if _stored_weapon != null and is_instance_valid(_stored_weapon):
+			claimed_weapon = _stored_weapon
+			_stored_weapon = null
+		else:
+			claimed_weapon = WeaponCatalog.create_weapon(weapon_id)
+			if pap_tier >= 1:
+				claimed_weapon.apply_pack_a_punch()
+			if elem != &"":
+				claimed_weapon.apply_elemental_repack(elem)
+		claimer.receive_upgraded_weapon(claimed_weapon)
+		AudioManager.play_purchase_confirm()
+	_reset_to_idle()
+	weapon_claimed.emit(claimed_weapon, claimer)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_sync_pap_expired(expired_name: String) -> void:
+	if _stored_weapon != null and is_instance_valid(_stored_weapon) and not _stored_weapon.is_inside_tree():
+		_stored_weapon.queue_free()
+	_stored_weapon = null
+	_reset_to_idle()
+	upgrade_expired.emit(expired_name)
+
+
+func _find_player_by_peer_id(pid: int) -> PlayerController:
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return null
+	for node in tree.get_nodes_in_group(&"players"):
+		if node is PlayerController and (node as PlayerController).peer_id == pid:
+			return node as PlayerController
+	return null
 
 
 func _process(delta: float) -> void:
@@ -184,7 +345,21 @@ func _process_forging(delta: float) -> void:
 		_spawn_forge_spark()
 
 	if _state_timer <= 0.0:
-		_complete_upgrade()
+		if NetworkManager != null and NetworkManager.is_multiplayer_active():
+			if NetworkManager.is_host():
+				var next_tier: int = maxi(_stored_pap_tier + 1, 2) if _is_repack else 1
+				var next_elem: StringName = _stored_elemental_mod
+				if _is_repack:
+					var candidates: Array[StringName] = []
+					for elem in WeaponBase.ELEMENTAL_MODS:
+						if elem != _stored_elemental_mod:
+							candidates.append(elem)
+					if candidates.is_empty():
+						candidates = WeaponBase.ELEMENTAL_MODS.duplicate()
+					next_elem = candidates[_rng.randi() % candidates.size()]
+				rpc_sync_pap_completed.rpc(_stored_weapon_id, next_tier, next_elem, _is_repack)
+		else:
+			_complete_upgrade()
 
 
 func _complete_upgrade() -> void:
@@ -197,6 +372,8 @@ func _complete_upgrade() -> void:
 	else:
 		_stored_weapon.apply_pack_a_punch()
 
+	_stored_pap_tier = _stored_weapon.pack_a_punch_tier
+	_stored_elemental_mod = _stored_weapon.elemental_mod
 	state = MachineState.READY_FOR_PICKUP
 	_state_timer = CLAIM_TIMEOUT
 
@@ -222,12 +399,16 @@ func _process_ready(delta: float) -> void:
 		_weapon_slot_pivot.rotation.y = sin(_anim_time * 1.8) * 0.25
 
 	if _state_timer <= 0.0:
-		var expired_name: String = _stored_weapon.display_name if (_stored_weapon != null and is_instance_valid(_stored_weapon)) else ""
-		if _stored_weapon != null and is_instance_valid(_stored_weapon) and not _stored_weapon.is_inside_tree():
-			_stored_weapon.queue_free()
-		_stored_weapon = null
-		_reset_to_idle()
-		upgrade_expired.emit(expired_name)
+		var expired_name: String = _get_stored_display_name()
+		if NetworkManager != null and NetworkManager.is_multiplayer_active():
+			if NetworkManager.is_host():
+				rpc_sync_pap_expired.rpc(expired_name)
+		else:
+			if _stored_weapon != null and is_instance_valid(_stored_weapon) and not _stored_weapon.is_inside_tree():
+				_stored_weapon.queue_free()
+			_stored_weapon = null
+			_reset_to_idle()
+			upgrade_expired.emit(expired_name)
 
 
 func _claim_upgraded_weapon(player: PlayerController) -> Dictionary:
@@ -257,6 +438,10 @@ func _claim_upgraded_weapon(player: PlayerController) -> Dictionary:
 func _reset_to_idle() -> void:
 	state = MachineState.IDLE
 	_active_user = null
+	_active_user_peer_id = -1
+	_stored_weapon_id = &""
+	_stored_pap_tier = 0
+	_stored_elemental_mod = &""
 	_is_repack = false
 	_state_timer = 0.0
 	_clear_slot_display()

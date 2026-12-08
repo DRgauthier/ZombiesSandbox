@@ -1,0 +1,7 @@
+{
+  "port": 7777,
+  "max_players": 4,
+  "server_name": "ZombiesPC Home Server",
+  "enable_upnp": false,
+  "auto_start_seconds": 3.0
+}

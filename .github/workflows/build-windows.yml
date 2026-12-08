@@ -1,4 +1,4 @@
-name: Build Windows Standalone (.exe)
+name: Build Windows Client & Dedicated Servers
 
 on:
   push:
@@ -13,12 +13,16 @@ env:
   GODOT_VERSION: "4.7.2"
   GODOT_RELEASE_TAG: "4.7.2-stable"
   GODOT_TEMPLATE_DIR: "4.7.2.stable"
-  EXPORT_PRESET: "Windows Desktop"
-  EXPORT_OUTPUT: "build/windows/ZombiesPC.exe"
+  CLIENT_PRESET: "Windows Desktop"
+  CLIENT_OUTPUT: "build/windows/ZombiesPC.exe"
+  SERVER_WIN_PRESET: "Windows Dedicated Server"
+  SERVER_WIN_OUTPUT: "build/server-windows/ZombiesPC_Server.exe"
+  SERVER_LINUX_PRESET: "Linux Dedicated Server"
+  SERVER_LINUX_OUTPUT: "build/server-linux/ZombiesPC_Server.x86_64"
 
 jobs:
-  build-windows:
-    name: Export Windows 64-bit Single-File Executable
+  build-release:
+    name: Export Windows Client + Windows & Linux Dedicated Servers
     runs-on: ubuntu-latest
 
     steps:
@@ -32,7 +36,7 @@ jobs:
           path: |
             ~/.cache/godot-ci
             ~/.local/share/godot/export_templates/${{ env.GODOT_TEMPLATE_DIR }}
-          key: godot-${{ env.GODOT_RELEASE_TAG }}-win64-templates-v1
+          key: godot-${{ env.GODOT_RELEASE_TAG }}-win64-linux-templates-v1
 
       - name: Install Godot 4.7.2 headless and export templates
         if: steps.cache-godot.outputs.cache-hit != 'true'
@@ -62,6 +66,7 @@ jobs:
           GODOT_BIN="$HOME/.cache/godot-ci/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
           "$GODOT_BIN" --version
           ls -la "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}/windows_release_x86_64.exe"
+          ls -la "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}/linux_release.x86_64"
 
       - name: Import project resources
         run: |
@@ -69,27 +74,61 @@ jobs:
           GODOT_BIN="$HOME/.cache/godot-ci/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
           "$GODOT_BIN" --headless --path . --import --quit
 
-      - name: Export single-file Windows release executable
+      - name: Export single-file Windows client executable
         run: |
           set -euo pipefail
           GODOT_BIN="$HOME/.cache/godot-ci/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
-          mkdir -p "$(dirname "${EXPORT_OUTPUT}")"
-          "$GODOT_BIN" --headless --path . --export-release "${EXPORT_PRESET}" "${EXPORT_OUTPUT}"
+          mkdir -p "$(dirname "${CLIENT_OUTPUT}")"
+          "$GODOT_BIN" --headless --path . --export-release "${CLIENT_PRESET}" "${CLIENT_OUTPUT}"
 
-      - name: Verify single-file executable output
+      - name: Export Windows & Linux Dedicated Server bundles
         run: |
           set -euo pipefail
-          test -s "${EXPORT_OUTPUT}"
-          if ls build/windows/*.pck >/dev/null 2>&1; then
-            echo "ERROR: Unexpected separate .pck file detected; Embed PCK must be enabled."
-            exit 1
-          fi
-          ls -lh "${EXPORT_OUTPUT}"
+          GODOT_BIN="$HOME/.cache/godot-ci/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64"
 
-      - name: Upload Windows standalone artifact
+          mkdir -p "$(dirname "${SERVER_WIN_OUTPUT}")"
+          "$GODOT_BIN" --headless --path . --export-release "${SERVER_WIN_PRESET}" "${SERVER_WIN_OUTPUT}"
+          cp server/start_server.bat server/server_config.json server/README_SERVER.md "$(dirname "${SERVER_WIN_OUTPUT}")/"
+
+          mkdir -p "$(dirname "${SERVER_LINUX_OUTPUT}")"
+          "$GODOT_BIN" --headless --path . --export-release "${SERVER_LINUX_PRESET}" "${SERVER_LINUX_OUTPUT}"
+          cp server/start_server.sh server/server_config.json server/README_SERVER.md "$(dirname "${SERVER_LINUX_OUTPUT}")/"
+          chmod +x "${SERVER_LINUX_OUTPUT}" "$(dirname "${SERVER_LINUX_OUTPUT}")/start_server.sh"
+
+      - name: Verify standalone single-file outputs
+        run: |
+          set -euo pipefail
+          test -s "${CLIENT_OUTPUT}"
+          test -s "${SERVER_WIN_OUTPUT}"
+          test -s "${SERVER_LINUX_OUTPUT}"
+          for dir in build/windows build/server-windows build/server-linux; do
+            if ls "${dir}"/*.pck >/dev/null 2>&1; then
+              echo "ERROR: Unexpected separate .pck file detected in ${dir}; Embed PCK must be enabled."
+              exit 1
+            fi
+          done
+          ls -lh build/windows build/server-windows build/server-linux
+
+      - name: Upload Windows Client artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zombies-pc-m4-windows
+          name: zombies-pc-m5-windows-client
           path: build/windows/ZombiesPC.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Windows Dedicated Server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zombies-pc-m5-server-windows
+          path: build/server-windows/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Linux Dedicated Server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zombies-pc-m5-server-linux
+          path: build/server-linux/
           if-no-files-found: error
           retention-days: 30
