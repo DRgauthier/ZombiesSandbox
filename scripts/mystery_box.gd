@@ -1,0 +1,494 @@
+class_name MysteryBox
+extends Node3D
+
+## Milestone 4 Mystery Box Machine.
+## Modular low-poly chest with glowing blue accents, vertical sky beam, open/close lid animation,
+## 4-second weapon cycling roll from a weighted loot table (including rare Wonder Weapons),
+## 10-second pickup claim window locked to the rolling player, and Teddy Bear relocation.
+
+signal roll_started(user: Node)
+signal weapon_revealed(weapon_id: StringName, weapon_name: String, is_wonder: bool)
+signal weapon_claimed(weapon_id: StringName, weapon_name: String, user: Node)
+signal roll_expired(weapon_id: StringName)
+signal teddy_bear_triggered(old_pos: Vector3, new_pos: Vector3)
+signal box_relocated(new_index: int, new_pos: Vector3)
+
+enum BoxState {
+	IDLE,
+	ROLLING,
+	READY_FOR_PICKUP,
+	TEDDY_BEAR,
+	RELOCATING,
+}
+
+const ROLL_COST: int = 950
+const ROLL_DURATION: float = 4.0
+const CLAIM_DURATION: float = 10.0
+const TEDDY_MIN_ROLLS: int = 4
+const TEDDY_BASE_CHANCE: float = 0.08
+const TEDDY_LAUGH_DURATION: float = 2.6
+const RELOCATE_DURATION: float = 0.65
+const INTERACT_RADIUS: float = 3.2
+
+var state: BoxState = BoxState.IDLE
+var rolls_at_current_spot: int = 0
+var rolled_weapon_id: StringName = &""
+var force_teddy_next_roll: bool = false
+
+var _active_user: Node = null
+var _state_timer: float = 0.0
+var _cycle_timer: float = 0.0
+var _lid_angle_deg: float = 0.0
+var _anim_time: float = 0.0
+var _rng := RandomNumberGenerator.new()
+
+var _spawn_points: Array[Transform3D] = []
+var _current_spawn_index: int = 0
+var _pending_spawn_index: int = -1
+var _cycle_pool: Array[StringName] = []
+
+# Visual references
+var _lid_pivot: Node3D
+var _display_pivot: Node3D
+var _current_display_mesh: Node3D
+var _inner_light: OmniLight3D
+var _sky_beam: MeshInstance3D
+var _sky_beam_mat: StandardMaterial3D
+var _status_label: Label3D
+
+
+func _ready() -> void:
+	add_to_group(&"mystery_boxes")
+	_rng.randomize()
+	_cycle_pool = WeaponCatalog.get_mystery_box_pool()
+	_build_box_mesh()
+	_update_status_label()
+
+
+func configure_spawn_points(points: Array[Transform3D], initial_index: int = 0, run_seed: int = -1) -> void:
+	_spawn_points = points.duplicate()
+	if run_seed >= 0:
+		_rng.seed = run_seed ^ 0x4B09C7
+	if not _spawn_points.is_empty():
+		_current_spawn_index = clampi(initial_index, 0, _spawn_points.size() - 1)
+		global_transform = _spawn_points[_current_spawn_index]
+
+
+func get_current_spawn_index() -> int:
+	return _current_spawn_index
+
+
+func get_active_user() -> Node:
+	return _active_user
+
+
+func is_player_in_range(player_pos: Vector3) -> bool:
+	var flat_dist: float = Vector2(player_pos.x - global_position.x, player_pos.z - global_position.z).length()
+	return flat_dist <= INTERACT_RADIUS and absf(player_pos.y - global_position.y) < 2.6
+
+
+func get_interaction_prompt(player: Node) -> String:
+	match state:
+		BoxState.IDLE:
+			return "Press [F] for Mystery Box [Cost: %d]" % ROLL_COST
+		BoxState.ROLLING:
+			return "Mystery Box cycling..."
+		BoxState.READY_FOR_PICKUP:
+			if _active_user != null and player != _active_user:
+				return "Mystery Box reserved by another survivor..."
+			var wname: String = WeaponCatalog.get_weapon_name(rolled_weapon_id)
+			var secs: int = maxi(1, int(ceil(_state_timer)))
+			return "Press [F] to take %s (%ds)" % [wname, secs]
+		BoxState.TEDDY_BEAR:
+			return "BYE BYE!"
+		BoxState.RELOCATING:
+			return "Mystery Box relocating..."
+	return ""
+
+
+func interact(player: Node) -> Dictionary:
+	if player == null or not is_instance_valid(player):
+		return {"success": false, "reason": "NO_PLAYER"}
+
+	# Lock out multiple simultaneous users while box is active
+	if state == BoxState.ROLLING or state == BoxState.TEDDY_BEAR or state == BoxState.RELOCATING:
+		AudioManager.play_ui_error()
+		return {"success": false, "reason": "BOX_BUSY"}
+
+	if state == BoxState.READY_FOR_PICKUP:
+		if _active_user != null and player != _active_user:
+			AudioManager.play_ui_error()
+			return {"success": false, "reason": "LOCKED_TO_OTHER_PLAYER"}
+		return _claim_rolled_weapon(player)
+
+	# State is IDLE -> Start a new 950-point roll
+	var eco: Node = get_node_or_null("/root/EconomyManager")
+	if eco == null:
+		return {"success": false, "reason": "NO_ECONOMY"}
+
+	if not bool(eco.call("spend_points", ROLL_COST, "Mystery Box")):
+		AudioManager.play_ui_error()
+		return {"success": false, "reason": "INSUFFICIENT_POINTS", "cost": ROLL_COST}
+
+	_begin_roll(player)
+	return {"success": true, "mode": "roll_started", "cost": ROLL_COST}
+
+
+func _process(delta: float) -> void:
+	_anim_time += delta
+	_update_lid_and_glow(delta)
+
+	match state:
+		BoxState.ROLLING:
+			_process_rolling(delta)
+		BoxState.READY_FOR_PICKUP:
+			_process_ready_for_pickup(delta)
+		BoxState.TEDDY_BEAR:
+			_process_teddy_bear(delta)
+		BoxState.RELOCATING:
+			_process_relocating(delta)
+
+
+func _begin_roll(user: Node) -> void:
+	_active_user = user
+	state = BoxState.ROLLING
+	_state_timer = ROLL_DURATION
+	_cycle_timer = 0.0
+	rolls_at_current_spot += 1
+
+	# Determine final roll outcome upfront (excluding weapons the user already owns)
+	var excluded: Array[StringName] = []
+	if user is PlayerController:
+		excluded = (user as PlayerController).get_owned_weapon_ids()
+	rolled_weapon_id = WeaponCatalog.roll_mystery_box_weapon(_rng, excluded)
+
+	_show_cycle_weapon(_pick_random_cycle_weapon())
+	if _display_pivot != null:
+		_display_pivot.position = Vector3(0.0, 0.56, 0.0)
+		_display_pivot.rotation = Vector3.ZERO
+
+	AudioManager.play_mystery_box_jingle(global_position, true)
+	_update_status_label()
+	roll_started.emit(user)
+
+
+func _process_rolling(delta: float) -> void:
+	_state_timer -= delta
+	var progress: float = clampf(1.0 - (_state_timer / ROLL_DURATION), 0.0, 1.0)
+	var eased: float = 1.0 - pow(1.0 - progress, 2.2)
+
+	if _display_pivot != null:
+		_display_pivot.position.y = lerpf(0.56, 1.66, eased)
+		_display_pivot.rotation.y += delta * lerpf(5.2, 1.6, progress)
+
+	_cycle_timer -= delta
+	if _cycle_timer <= 0.0 and _state_timer > 0.12:
+		# Decelerate cycling speed toward the end of the 4-second roll
+		_cycle_timer = lerpf(0.085, 0.28, progress * progress)
+		_show_cycle_weapon(_pick_random_cycle_weapon())
+
+	if _state_timer <= 0.0:
+		_finish_roll_cycle()
+
+
+func _finish_roll_cycle() -> void:
+	# Evaluate Teddy Bear trigger (small chance after 4+ rolls when alternate spawn points exist)
+	var can_move: bool = _spawn_points.size() >= 2
+	var teddy_chance: float = 0.0
+	if can_move and rolls_at_current_spot >= TEDDY_MIN_ROLLS:
+		teddy_chance = minf(TEDDY_BASE_CHANCE + float(rolls_at_current_spot - TEDDY_MIN_ROLLS) * 0.04, 0.35)
+
+	var trigger_teddy: bool = force_teddy_next_roll or (can_move and _rng.randf() < teddy_chance)
+	force_teddy_next_roll = false
+
+	if trigger_teddy:
+		_enter_teddy_bear_state()
+		return
+
+	state = BoxState.READY_FOR_PICKUP
+	_state_timer = CLAIM_DURATION
+	_show_cycle_weapon(rolled_weapon_id)
+	if _display_pivot != null:
+		_display_pivot.position.y = 1.66
+
+	AudioManager.play_mystery_box_reveal(global_position, true)
+	_update_status_label()
+	weapon_revealed.emit(
+		rolled_weapon_id,
+		WeaponCatalog.get_weapon_name(rolled_weapon_id),
+		WeaponCatalog.is_wonder_weapon_id(rolled_weapon_id)
+	)
+
+
+func _process_ready_for_pickup(delta: float) -> void:
+	_state_timer -= delta
+	if _display_pivot != null:
+		var sink_y: float = 1.66
+		if _state_timer < 2.8:
+			var sink_u: float = 1.0 - clampf(_state_timer / 2.8, 0.0, 1.0)
+			sink_y = lerpf(1.66, 0.62, sink_u)
+		_display_pivot.position.y = sink_y + sin(_anim_time * 3.4) * 0.05
+		_display_pivot.rotation.y += delta * 1.45
+
+	if _state_timer <= 0.0:
+		var expired_id: StringName = rolled_weapon_id
+		_reset_to_idle()
+		roll_expired.emit(expired_id)
+
+
+func _claim_rolled_weapon(player: Node) -> Dictionary:
+	var claimed_id: StringName = rolled_weapon_id
+	var wname: String = WeaponCatalog.get_weapon_name(claimed_id)
+	var is_wonder: bool = WeaponCatalog.is_wonder_weapon_id(claimed_id)
+
+	if player is PlayerController:
+		var new_weapon: WeaponBase = WeaponCatalog.create_weapon(claimed_id)
+		(player as PlayerController).give_weapon(new_weapon, true)
+
+	AudioManager.play_purchase_confirm()
+	_reset_to_idle()
+	weapon_claimed.emit(claimed_id, wname, player)
+	return {
+		"success": true,
+		"mode": "weapon_claimed",
+		"weapon_id": claimed_id,
+		"weapon_name": wname,
+		"is_wonder": is_wonder,
+	}
+
+
+func _enter_teddy_bear_state() -> void:
+	state = BoxState.TEDDY_BEAR
+	_state_timer = TEDDY_LAUGH_DURATION
+	rolled_weapon_id = &""
+	_show_teddy_bear()
+	AudioManager.play_teddy_laugh(global_position, true)
+	_update_status_label()
+
+	# Pick a distinct target spawn point
+	_pending_spawn_index = _current_spawn_index
+	if _spawn_points.size() >= 2:
+		var candidates: Array[int] = []
+		for i in range(_spawn_points.size()):
+			if i != _current_spawn_index:
+				candidates.append(i)
+		_pending_spawn_index = candidates[_rng.randi() % candidates.size()]
+
+	var target_pos: Vector3 = _spawn_points[_pending_spawn_index].origin if (_pending_spawn_index >= 0 and _pending_spawn_index < _spawn_points.size()) else global_position
+	teddy_bear_triggered.emit(global_position, target_pos)
+
+
+func _process_teddy_bear(delta: float) -> void:
+	_state_timer -= delta
+	if _display_pivot != null:
+		var u: float = clampf(1.0 - (_state_timer / TEDDY_LAUGH_DURATION), 0.0, 1.0)
+		_display_pivot.position.y = lerpf(1.45, 2.85, u * u) + absf(sin(_anim_time * 12.0)) * 0.14
+		_display_pivot.rotation.y += delta * 6.5
+
+	if _state_timer <= 0.0:
+		state = BoxState.RELOCATING
+		_state_timer = RELOCATE_DURATION
+		_clear_display_mesh()
+		_update_status_label()
+
+
+func _process_relocating(delta: float) -> void:
+	_state_timer -= delta
+	if _state_timer <= 0.0:
+		if _pending_spawn_index >= 0 and _pending_spawn_index < _spawn_points.size():
+			_current_spawn_index = _pending_spawn_index
+			global_transform = _spawn_points[_current_spawn_index]
+		_pending_spawn_index = -1
+		rolls_at_current_spot = 0
+		_reset_to_idle()
+		box_relocated.emit(_current_spawn_index, global_position)
+
+
+func _reset_to_idle() -> void:
+	state = BoxState.IDLE
+	_active_user = null
+	rolled_weapon_id = &""
+	_state_timer = 0.0
+	_clear_display_mesh()
+	_update_status_label()
+
+
+func _pick_random_cycle_weapon() -> StringName:
+	if _cycle_pool.is_empty():
+		return &"galil_rifle"
+	return _cycle_pool[_rng.randi() % _cycle_pool.size()]
+
+
+func _show_cycle_weapon(weapon_id: StringName) -> void:
+	_clear_display_mesh()
+	if _display_pivot == null:
+		return
+	_current_display_mesh = WeaponCatalog.build_display_mesh(weapon_id, 0, &"")
+	_display_pivot.add_child(_current_display_mesh)
+
+
+func _show_teddy_bear() -> void:
+	_clear_display_mesh()
+	if _display_pivot == null:
+		return
+	_current_display_mesh = _build_teddy_bear_mesh()
+	_display_pivot.add_child(_current_display_mesh)
+
+
+func _clear_display_mesh() -> void:
+	if _current_display_mesh != null and is_instance_valid(_current_display_mesh):
+		_current_display_mesh.queue_free()
+		_current_display_mesh = null
+
+
+func _update_lid_and_glow(delta: float) -> void:
+	var target_lid: float = -96.0 if (state == BoxState.ROLLING or state == BoxState.READY_FOR_PICKUP or state == BoxState.TEDDY_BEAR) else 0.0
+	_lid_angle_deg = move_toward(_lid_angle_deg, target_lid, delta * 260.0)
+	if _lid_pivot != null:
+		_lid_pivot.rotation_degrees.x = _lid_angle_deg
+
+	if _inner_light != null:
+		if state == BoxState.TEDDY_BEAR:
+			_inner_light.light_color = Color(1.0, 0.24, 0.22)
+			_inner_light.light_energy = 4.6 + sin(_anim_time * 18.0) * 1.6
+		elif state == BoxState.ROLLING or state == BoxState.READY_FOR_PICKUP:
+			var is_wonder: bool = (state == BoxState.READY_FOR_PICKUP and WeaponCatalog.is_wonder_weapon_id(rolled_weapon_id))
+			_inner_light.light_color = Color(0.28, 1.0, 0.62) if is_wonder else Color(0.26, 0.80, 1.0)
+			_inner_light.light_energy = 4.2 + sin(_anim_time * 7.5) * 0.8
+		else:
+			_inner_light.light_color = Color(0.22, 0.72, 1.0)
+			_inner_light.light_energy = 1.8 + sin(_anim_time * 2.4) * 0.45
+
+	if _sky_beam_mat != null:
+		if state == BoxState.TEDDY_BEAR:
+			_sky_beam_mat.albedo_color = Color(1.0, 0.26, 0.22, 0.24)
+		elif state == BoxState.ROLLING or state == BoxState.READY_FOR_PICKUP:
+			_sky_beam_mat.albedo_color = Color(0.28, 0.86, 1.0, 0.24)
+		else:
+			_sky_beam_mat.albedo_color = Color(0.22, 0.74, 1.0, 0.13)
+
+
+func _update_status_label() -> void:
+	if _status_label == null:
+		return
+	match state:
+		BoxState.IDLE:
+			_status_label.text = "MYSTERY BOX\n[950 PTS]"
+			_status_label.modulate = Color(0.45, 0.88, 1.0)
+		BoxState.ROLLING:
+			_status_label.text = "MYSTERY BOX\nCYCLING..."
+			_status_label.modulate = Color(0.65, 0.94, 1.0)
+		BoxState.READY_FOR_PICKUP:
+			var wname: String = WeaponCatalog.get_weapon_name(rolled_weapon_id).to_upper()
+			_status_label.text = "CLAIM: %s\n[PRESS F]" % wname
+			_status_label.modulate = Color(0.35, 1.0, 0.62) if WeaponCatalog.is_wonder_weapon_id(rolled_weapon_id) else Color(1.0, 0.90, 0.36)
+		BoxState.TEDDY_BEAR:
+			_status_label.text = "BYE BYE!"
+			_status_label.modulate = Color(1.0, 0.32, 0.26)
+		BoxState.RELOCATING:
+			_status_label.text = "RELOCATING..."
+			_status_label.modulate = Color(0.60, 0.82, 1.0)
+
+
+func _build_box_mesh() -> void:
+	var mat_wood := MeshBuilder.create_flat_material(Color(0.24, 0.15, 0.10), 0.90, 0.06)
+	var mat_iron := MeshBuilder.create_flat_material(Color(0.14, 0.16, 0.20), 0.55, 0.68)
+	var mat_blue_glow := MeshBuilder.create_flat_material(
+		Color(0.24, 0.80, 1.0), 0.18, 0.0, Color(0.20, 0.76, 1.0), 3.4
+	)
+	var mat_gold_trim := MeshBuilder.create_flat_material(Color(0.84, 0.66, 0.22), 0.36, 0.72)
+
+	# Solid chest base collider (Layer 1: World)
+	MeshBuilder.add_static_box(
+		self, "ChestCollisionBase",
+		Vector3(2.05, 0.76, 0.92), mat_wood,
+		Vector3(0.0, 0.38, 0.0), Vector3.ZERO, 1
+	)
+
+	var chest_vis := Node3D.new()
+	chest_vis.name = "ChestVisuals"
+	add_child(chest_vis)
+
+	# Iron corner straps & base trim
+	MeshBuilder.add_mesh_part(chest_vis, "BasePlinth", MeshBuilder.create_faceted_box(Vector3(2.16, 0.14, 1.02)), mat_iron, Vector3(0.0, 0.07, 0.0))
+	for sx in [-0.96, 0.96]:
+		MeshBuilder.add_mesh_part(chest_vis, "CornerStrap_%d" % int(sx * 10), MeshBuilder.create_faceted_box(Vector3(0.14, 0.78, 0.98)), mat_iron, Vector3(sx, 0.39, 0.0))
+		MeshBuilder.add_mesh_part(chest_vis, "BlueCornerAccent_%d" % int(sx * 10), MeshBuilder.create_faceted_box(Vector3(0.08, 0.64, 1.02)), mat_blue_glow, Vector3(sx, 0.40, 0.0), Vector3.ZERO, false)
+
+	# Glowing blue interior floor bed & front mystery latch emblem
+	MeshBuilder.add_mesh_part(chest_vis, "GlowingInterior", MeshBuilder.create_faceted_box(Vector3(1.86, 0.06, 0.76)), mat_blue_glow, Vector3(0.0, 0.75, 0.0), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(chest_vis, "FrontLatch", MeshBuilder.create_faceted_box(Vector3(0.28, 0.24, 0.08)), mat_gold_trim, Vector3(0.0, 0.64, 0.48))
+	MeshBuilder.add_mesh_part(chest_vis, "FrontBlueStrip", MeshBuilder.create_faceted_box(Vector3(1.52, 0.08, 0.05)), mat_blue_glow, Vector3(0.0, 0.38, 0.48), Vector3.ZERO, false)
+
+	# Hinged Lid Pivot mounted on back top edge (z = -0.46, y = 0.76)
+	_lid_pivot = Node3D.new()
+	_lid_pivot.name = "LidPivot"
+	_lid_pivot.position = Vector3(0.0, 0.76, -0.46)
+	chest_vis.add_child(_lid_pivot)
+
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidBody", MeshBuilder.create_faceted_box(Vector3(2.08, 0.18, 0.94)), mat_wood, Vector3(0.0, 0.09, 0.46))
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidIronRim", MeshBuilder.create_faceted_box(Vector3(2.14, 0.06, 0.98)), mat_iron, Vector3(0.0, 0.03, 0.46))
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidGlowBarL", MeshBuilder.create_faceted_box(Vector3(0.55, 0.04, 0.14)), mat_blue_glow, Vector3(-0.52, 0.19, 0.46), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidGlowBarR", MeshBuilder.create_faceted_box(Vector3(0.55, 0.04, 0.14)), mat_blue_glow, Vector3(0.52, 0.19, 0.46), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidGoldCenter", MeshBuilder.create_faceted_box(Vector3(0.22, 0.05, 0.22)), mat_gold_trim, Vector3(0.0, 0.19, 0.46))
+
+	# Floating display weapon pivot
+	_display_pivot = Node3D.new()
+	_display_pivot.name = "FloatingWeaponPivot"
+	_display_pivot.position = Vector3(0.0, 0.60, 0.0)
+	add_child(_display_pivot)
+
+	# Inner glowing cyan-blue Mystery Box light
+	_inner_light = OmniLight3D.new()
+	_inner_light.name = "MysteryGlowLight"
+	_inner_light.position = Vector3(0.0, 1.35, 0.0)
+	_inner_light.light_color = Color(0.22, 0.74, 1.0)
+	_inner_light.light_energy = 2.0
+	_inner_light.omni_range = 12.5
+	_inner_light.omni_attenuation = 1.3
+	_inner_light.shadow_enabled = false
+	add_child(_inner_light)
+
+	# Tall vertical translucent blue Sky Beam so the box can always be spotted across the district
+	_sky_beam = MeshInstance3D.new()
+	_sky_beam.name = "MysterySkyBeam"
+	_sky_beam.mesh = MeshBuilder.create_faceted_cylinder(0.26, 0.42, 34.0, 8)
+	_sky_beam.position = Vector3(0.0, 17.6, 0.0)
+	_sky_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_sky_beam_mat = MeshBuilder.create_unshaded_material(Color(0.22, 0.74, 1.0), 0.14)
+	_sky_beam.material_override = _sky_beam_mat
+	add_child(_sky_beam)
+
+	# Billboarded 3D status label above the box
+	_status_label = Label3D.new()
+	_status_label.name = "BoxStatusLabel"
+	_status_label.position = Vector3(0.0, 2.35, 0.0)
+	_status_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_status_label.pixel_size = 0.0062
+	_status_label.font_size = 38
+	_status_label.outline_size = 10
+	_status_label.outline_modulate = Color(0.03, 0.05, 0.09)
+	add_child(_status_label)
+
+
+func _build_teddy_bear_mesh() -> Node3D:
+	var bear := Node3D.new()
+	bear.name = "TeddyBear"
+	var mat_fur := MeshBuilder.create_flat_material(Color(0.46, 0.28, 0.16), 0.92, 0.02)
+	var mat_snout := MeshBuilder.create_flat_material(Color(0.66, 0.48, 0.32), 0.88, 0.02)
+	var mat_bow := MeshBuilder.create_flat_material(Color(0.88, 0.14, 0.16), 0.6, 0.05)
+	var mat_eye := MeshBuilder.create_flat_material(Color(1.0, 0.16, 0.12), 0.15, 0.0, Color(1.0, 0.12, 0.08), 3.6)
+
+	MeshBuilder.add_mesh_part(bear, "Torso", MeshBuilder.create_faceted_box(Vector3(0.32, 0.34, 0.24)), mat_fur, Vector3(0.0, 0.0, 0.0))
+	MeshBuilder.add_mesh_part(bear, "Head", MeshBuilder.create_faceted_sphere(0.19, 8, 5), mat_fur, Vector3(0.0, 0.31, 0.0))
+	MeshBuilder.add_mesh_part(bear, "EarL", MeshBuilder.create_faceted_sphere(0.068, 6, 4), mat_fur, Vector3(-0.15, 0.46, 0.0))
+	MeshBuilder.add_mesh_part(bear, "EarR", MeshBuilder.create_faceted_sphere(0.068, 6, 4), mat_fur, Vector3(0.15, 0.46, 0.0))
+	MeshBuilder.add_mesh_part(bear, "Snout", MeshBuilder.create_faceted_box(Vector3(0.12, 0.09, 0.09)), mat_snout, Vector3(0.0, 0.28, 0.16))
+	MeshBuilder.add_mesh_part(bear, "EyeL", MeshBuilder.create_faceted_sphere(0.028, 6, 4), mat_eye, Vector3(-0.07, 0.35, 0.16), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(bear, "EyeR", MeshBuilder.create_faceted_sphere(0.028, 6, 4), mat_eye, Vector3(0.07, 0.35, 0.16), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(bear, "Bowtie", MeshBuilder.create_faceted_box(Vector3(0.16, 0.06, 0.05)), mat_bow, Vector3(0.0, 0.16, 0.13))
+	MeshBuilder.add_mesh_part(bear, "ArmL", MeshBuilder.create_faceted_box(Vector3(0.11, 0.24, 0.11)), mat_fur, Vector3(-0.22, 0.04, 0.05), Vector3(-25.0, 0.0, 22.0))
+	MeshBuilder.add_mesh_part(bear, "ArmR", MeshBuilder.create_faceted_box(Vector3(0.11, 0.24, 0.11)), mat_fur, Vector3(0.22, 0.04, 0.05), Vector3(-25.0, 0.0, -22.0))
+	MeshBuilder.add_mesh_part(bear, "LegL", MeshBuilder.create_faceted_box(Vector3(0.12, 0.20, 0.14)), mat_fur, Vector3(-0.10, -0.22, 0.08), Vector3(-65.0, 0.0, 0.0))
+	MeshBuilder.add_mesh_part(bear, "LegR", MeshBuilder.create_faceted_box(Vector3(0.12, 0.20, 0.14)), mat_fur, Vector3(0.10, -0.22, 0.08), Vector3(-65.0, 0.0, 0.0))
+	return bear

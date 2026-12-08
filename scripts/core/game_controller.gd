@@ -116,7 +116,7 @@ func _process(delta: float) -> void:
 		_hud.update_crosshair(_player.get_crosshair_spread(), reloading)
 
 		if _zone != null and is_instance_valid(_zone):
-			_active_interaction = _zone.update_objectives(delta, _player.global_position)
+			_active_interaction = _zone.update_objectives(delta, _player.global_position, _player)
 			_hud.set_interaction_prompt(String(_active_interaction.get("prompt", "")))
 
 		_update_survival_rewards()
@@ -132,6 +132,7 @@ func enter_hub() -> void:
 	_director.clear_all_enemies()
 	_clear_projectiles()
 	_clear_active_world()
+	EconomyManager.clear_for_hub()
 
 	_hub_world = HubWorld.new()
 	_hub_world.name = "HubWorld"
@@ -283,6 +284,17 @@ func _build_procedural_combat_zone(seed_override: int = -1, custom_bus_call_time
 	_zone.beacon_progress_changed.connect(_on_beacon_progress_changed)
 	_zone.beacon_completed.connect(_on_beacon_completed)
 
+	var mbox: MysteryBox = _zone.get_mystery_box()
+	if mbox != null:
+		mbox.weapon_revealed.connect(_on_mystery_box_revealed)
+		mbox.teddy_bear_triggered.connect(_on_mystery_box_teddy)
+		mbox.box_relocated.connect(_on_mystery_box_relocated)
+
+	var pap: PackAPunch = _zone.get_pack_a_punch()
+	if pap != null:
+		pap.upgrade_started.connect(_on_pap_upgrade_started)
+		pap.upgrade_completed.connect(_on_pap_upgrade_completed)
+
 	_bus_extraction = BusExtraction.new()
 	_bus_extraction.name = "BusExtraction"
 	_world_container.add_child(_bus_extraction)
@@ -308,6 +320,7 @@ func _build_procedural_combat_zone(seed_override: int = -1, custom_bus_call_time
 	_survival_minutes_awarded = 0
 	_beacon_progress = 0.0
 	_active_interaction = {}
+	EconomyManager.reset_for_run()
 
 	_player.reset_for_new_run(_zone.get_player_spawn_transform(), _deploy_loadout_cache)
 
@@ -379,16 +392,22 @@ func _wire_signals() -> void:
 	_player.player_damaged.connect(_on_player_damaged)
 	_player.player_died.connect(_on_player_died)
 	_player.weapon_equipped.connect(_on_weapon_equipped)
+	_player.inventory_changed.connect(_on_player_inventory_changed)
 	_player.grenades_changed.connect(_on_player_grenades_changed)
 	_player.grenade_hit_confirmed.connect(_on_grenade_hit_confirmed)
+	_player.melee_hit_confirmed.connect(_on_melee_hit_confirmed)
 
 	_director.zombie_killed.connect(_on_zombie_killed)
 	_director.scavenge_ammo_triggered.connect(_on_scavenge_ammo_triggered)
+
+	EconomyManager.points_changed.connect(_on_economy_points_changed)
+	EconomyManager.purchase_failed.connect(_on_economy_purchase_failed)
 
 	_hud.resume_requested.connect(func() -> void: _set_paused(false))
 	_hud.save_data_requested.connect(_open_save_data_ui)
 	_hud.return_to_hub_requested.connect(enter_hub)
 	_hud.debug_add_scraps_requested.connect(_on_debug_add_scraps)
+	_hud.debug_add_points_requested.connect(_on_debug_add_points)
 	_hud.debug_summon_bus_requested.connect(_on_debug_summon_bus)
 	_hud.quit_requested.connect(_on_quit_requested)
 
@@ -470,6 +489,12 @@ func _on_debug_add_scraps() -> void:
 	_hud.show_banner("[DEBUG] +500 SKULL SCRAPS ADDED", 2.0, Color(1.0, 0.84, 0.32))
 
 
+func _on_debug_add_points() -> void:
+	EconomyManager.add_points(5000, "DEBUG")
+	AudioManager.play_purchase_confirm()
+	_hud.show_banner("[DEBUG] +5000 RUN POINTS ADDED", 2.0, Color(1.0, 0.84, 0.32))
+
+
 func _on_debug_summon_bus() -> void:
 	if state == GameState.PAUSED and _active_world_mode == GameState.COMBAT:
 		_set_paused(false)
@@ -492,6 +517,33 @@ func _handle_combat_interaction() -> void:
 			_player.heal_health(CRATE_HEAL_AMOUNT)
 			_player.add_grenades(1)
 			_hud.show_banner("SUPPLY CRATE LOOTED: +%d AMMO  |  +%d HP" % [ammo_bonus, int(CRATE_HEAL_AMOUNT)], 2.2, Color(0.38, 0.96, 0.58))
+	elif itype == "wall_buy":
+		var wb: Object = _active_interaction.get("target")
+		if wb != null and is_instance_valid(wb) and wb.has_method("interact"):
+			var res: Dictionary = wb.call("interact", _player)
+			if bool(res.get("success", false)):
+				var wname: String = String(res.get("weapon_name", "WEAPON")).to_upper()
+				if String(res.get("mode", "")) == "ammo":
+					_hud.show_banner("%s AMMO REFILLED!" % wname, 1.8, Color(0.36, 0.96, 0.58))
+				else:
+					_hud.show_banner("EQUIPPED %s!" % wname, 2.0, Color(1.0, 0.88, 0.36))
+			elif String(res.get("reason", "")) == "AMMO_FULL":
+				_hud.show_banner("%s AMMO ALREADY FULL" % String(res.get("weapon_name", "WEAPON")).to_upper(), 1.5, Color(0.84, 0.86, 0.92))
+	elif itype == "mystery_box":
+		var mbox: Object = _active_interaction.get("target")
+		if mbox != null and is_instance_valid(mbox) and mbox.has_method("interact"):
+			var res: Dictionary = mbox.call("interact", _player)
+			if bool(res.get("success", false)) and String(res.get("mode", "")) == "weapon_claimed":
+				var wname: String = String(res.get("weapon_name", "WEAPON")).to_upper()
+				var col: Color = Color(0.32, 1.0, 0.62) if bool(res.get("is_wonder", false)) else Color(0.45, 0.88, 1.0)
+				_hud.show_banner("CLAIMED %s FROM MYSTERY BOX!" % wname, 2.4, col)
+	elif itype == "pack_a_punch":
+		var pap: Object = _active_interaction.get("target")
+		if pap != null and is_instance_valid(pap) and pap.has_method("interact"):
+			var res: Dictionary = pap.call("interact", _player)
+			if bool(res.get("success", false)) and String(res.get("mode", "")) == "weapon_claimed":
+				var wname: String = String(res.get("weapon_name", "WEAPON")).to_upper()
+				_hud.show_banner("PACK-A-PUNCH EQUIPPED: %s!" % wname, 2.6, Color(1.0, 0.44, 0.96))
 
 
 func _update_survival_rewards() -> void:
@@ -575,25 +627,57 @@ func _bind_weapon(weapon: WeaponBase) -> void:
 			_bound_weapon.reload_state_changed.disconnect(_on_weapon_reload_changed)
 		if _bound_weapon.hit_confirmed.is_connected(_on_weapon_hit_confirmed):
 			_bound_weapon.hit_confirmed.disconnect(_on_weapon_hit_confirmed)
+		if _bound_weapon.upgraded_changed.is_connected(_on_weapon_upgraded_changed):
+			_bound_weapon.upgraded_changed.disconnect(_on_weapon_upgraded_changed)
 
 	_bound_weapon = weapon
 	if _bound_weapon == null:
+		_hud.update_weapon_info("UNARMED", -1, -1, 0, &"")
 		return
 
 	_bound_weapon.ammo_changed.connect(_on_weapon_ammo_changed)
 	_bound_weapon.reload_state_changed.connect(_on_weapon_reload_changed)
 	_bound_weapon.hit_confirmed.connect(_on_weapon_hit_confirmed)
-	_hud.update_weapon_info(_bound_weapon.display_name, _bound_weapon.current_mag, _bound_weapon.current_reserve)
+	_bound_weapon.upgraded_changed.connect(_on_weapon_upgraded_changed)
+	_hud.update_weapon_info(
+		_bound_weapon.get_hud_display_name(),
+		_bound_weapon.current_mag,
+		_bound_weapon.current_reserve,
+		_bound_weapon.pack_a_punch_tier,
+		_bound_weapon.elemental_mod
+	)
 
 
 func _on_weapon_equipped(weapon: WeaponBase) -> void:
 	_bind_weapon(weapon)
 
 
+func _on_player_inventory_changed(slots_summary: Array, active_slot: int) -> void:
+	_hud.update_weapon_slots(slots_summary, active_slot)
+
+
 func _on_weapon_ammo_changed(mag_ammo: int, reserve_ammo: int) -> void:
 	if _bound_weapon == null:
 		return
-	_hud.update_weapon_info(_bound_weapon.display_name, mag_ammo, reserve_ammo)
+	_hud.update_weapon_info(
+		_bound_weapon.get_hud_display_name(),
+		mag_ammo,
+		reserve_ammo,
+		_bound_weapon.pack_a_punch_tier,
+		_bound_weapon.elemental_mod
+	)
+
+
+func _on_weapon_upgraded_changed(_pap_tier: int, _elemental_mod: StringName) -> void:
+	if _bound_weapon == null:
+		return
+	_hud.update_weapon_info(
+		_bound_weapon.get_hud_display_name(),
+		_bound_weapon.current_mag,
+		_bound_weapon.current_reserve,
+		_bound_weapon.pack_a_punch_tier,
+		_bound_weapon.elemental_mod
+	)
 
 
 func _on_weapon_reload_changed(is_reloading: bool, progress: float) -> void:
@@ -602,14 +686,62 @@ func _on_weapon_reload_changed(is_reloading: bool, progress: float) -> void:
 
 func _on_weapon_hit_confirmed(is_headshot: bool, is_kill: bool, _damage: float) -> void:
 	_hud.show_hitmarker(is_headshot, is_kill)
+	EconomyManager.award_combat_event(is_headshot, is_kill, false)
+
+
+func _on_melee_hit_confirmed(is_kill: bool, _damage: float) -> void:
+	_hud.show_hitmarker(false, is_kill)
+	EconomyManager.award_combat_event(false, is_kill, true)
 
 
 func _on_player_grenades_changed(current_count: int, max_count: int) -> void:
 	_hud.update_grenades(current_count, max_count)
 
 
-func _on_grenade_hit_confirmed(is_headshot: bool, is_kill: bool) -> void:
+func _on_grenade_hit_confirmed(is_headshot: bool, is_kill: bool, hits_count: int = 1, kills_count: int = 0) -> void:
 	_hud.show_hitmarker(is_headshot, is_kill)
+	var non_lethal: int = maxi(0, hits_count - kills_count)
+	for _i in range(non_lethal):
+		EconomyManager.award_bullet_hit()
+	for _k in range(kills_count):
+		EconomyManager.award_body_kill()
+
+
+func _on_economy_points_changed(new_total: int, delta_amount: int, reason: String) -> void:
+	if _hud != null:
+		_hud.update_points(new_total, delta_amount, reason)
+
+
+func _on_economy_purchase_failed(cost: int, current_points: int, item_name: String) -> void:
+	if _hud != null:
+		var label: String = item_name.to_upper() if not item_name.is_empty() else "PURCHASE"
+		_hud.show_banner("NEED %d PTS FOR %s (HAVE %d)" % [cost, label, current_points], 1.8, Color(0.98, 0.34, 0.28))
+
+
+func _on_mystery_box_revealed(_weapon_id: StringName, weapon_name: String, is_wonder: bool) -> void:
+	if is_wonder:
+		_hud.show_banner("WONDER WEAPON ROLLED: %s! PRESS [F] TO CLAIM!" % weapon_name.to_upper(), 3.2, Color(0.30, 1.0, 0.58))
+
+
+func _on_mystery_box_teddy(_old_pos: Vector3, _new_pos: Vector3) -> void:
+	_hud.show_banner("TEDDY BEAR! MYSTERY BOX IS RELOCATING...", 3.0, Color(1.0, 0.34, 0.26))
+
+
+func _on_mystery_box_relocated(_new_index: int, _new_pos: Vector3) -> void:
+	_hud.show_banner("MYSTERY BOX RELOCATED — FOLLOW THE BLUE SKY BEAM!", 2.8, Color(0.34, 0.86, 1.0))
+
+
+func _on_pap_upgrade_started(weapon_name: String, is_repack: bool, _cost: int) -> void:
+	var action: String = "RE-PACKING" if is_repack else "PACK-A-PUNCHING"
+	_hud.show_banner("%s %s — WAIT 3 SECONDS..." % [action, weapon_name.to_upper()], 2.6, Color(0.98, 0.42, 0.96))
+
+
+func _on_pap_upgrade_completed(weapon_name: String, is_repack: bool, elemental_mod: StringName) -> void:
+	if is_repack and elemental_mod != &"":
+		var elem_name: String = WeaponBase.get_elemental_label(elemental_mod)
+		_hud.show_banner("ELEMENTAL RE-PACK READY: %s (%s AMMO) — PRESS [F]!" % [weapon_name.to_upper(), elem_name], 3.4, WeaponBase.get_elemental_color(elemental_mod))
+	else:
+		_hud.show_banner("PACK-A-PUNCH COMPLETE: %s — PRESS [F] TO CLAIM!" % weapon_name.to_upper(), 3.4, Color(1.0, 0.84, 0.32))
 
 
 func _on_player_health_changed(current_hp: float, max_hp: float) -> void:

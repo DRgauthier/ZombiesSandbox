@@ -89,7 +89,7 @@ jobs:
       - name: Upload Windows standalone artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zombies-pc-m3-windows
+          name: zombies-pc-m4-windows
           path: build/windows/ZombiesPC.exe
           if-no-files-found: error
           retention-days: 30

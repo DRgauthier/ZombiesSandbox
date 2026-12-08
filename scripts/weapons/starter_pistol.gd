@@ -15,6 +15,7 @@ var _mag_rest_pos := Vector3(0.0, -0.068, 0.048)
 func _init() -> void:
 	weapon_id = &"starter_pistol"
 	display_name = "KESTREL 9MM"
+	pap_display_name = "MUSTANG & SALLY"
 	damage = 34.0
 	fire_rate = 5.5
 	automatic = false

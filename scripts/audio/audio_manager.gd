@@ -54,6 +54,25 @@ var _buf_extraction_tick: PackedVector2Array
 var _buf_extraction_victory: PackedVector2Array
 var _buf_ammo_pickup: PackedVector2Array
 
+# Milestone 4 procedural SFX buffers
+var _buf_melee_swing: PackedVector2Array
+var _buf_melee_hit: PackedVector2Array
+var _buf_rifle_shot: Array[PackedVector2Array] = []
+var _buf_smg_shot: Array[PackedVector2Array] = []
+var _buf_shotgun_shot: PackedVector2Array
+var _buf_wonder_ray: PackedVector2Array
+var _buf_wonder_tesla: PackedVector2Array
+var _buf_pap_layer: PackedVector2Array
+var _buf_wall_buy: PackedVector2Array
+var _buf_mystery_jingle: PackedVector2Array
+var _buf_mystery_reveal: PackedVector2Array
+var _buf_teddy_laugh: PackedVector2Array
+var _buf_pap_process: PackedVector2Array
+var _buf_pap_ready: PackedVector2Array
+var _buf_elem_fire: PackedVector2Array
+var _buf_elem_shock: PackedVector2Array
+var _buf_elem_cryo: PackedVector2Array
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -180,6 +199,96 @@ func play_zombie_groan(world_pos: Vector3) -> void:
 
 func play_zombie_death(world_pos: Vector3) -> void:
 	_trigger_3d(_buf_zombie_death, world_pos, -4.0, 26.0)
+
+
+func play_melee_swing() -> void:
+	_trigger_2d(_buf_melee_swing, -3.5)
+
+
+func play_melee_hit() -> void:
+	_trigger_2d(_buf_melee_hit, -1.5)
+
+
+func play_rifle_shot() -> void:
+	if _buf_rifle_shot.is_empty():
+		return
+	var variant: PackedVector2Array = _buf_rifle_shot[_rng.randi() % _buf_rifle_shot.size()]
+	_trigger_2d(variant, -1.5)
+
+
+func play_smg_shot() -> void:
+	if _buf_smg_shot.is_empty():
+		return
+	var variant: PackedVector2Array = _buf_smg_shot[_rng.randi() % _buf_smg_shot.size()]
+	_trigger_2d(variant, -3.0)
+
+
+func play_shotgun_shot() -> void:
+	_trigger_2d(_buf_shotgun_shot, -0.5)
+
+
+func play_wonder_ray() -> void:
+	_trigger_2d(_buf_wonder_ray, -2.0)
+
+
+func play_wonder_tesla() -> void:
+	_trigger_2d(_buf_wonder_tesla, -1.5)
+
+
+func play_pap_layer() -> void:
+	_trigger_2d(_buf_pap_layer, -5.5)
+
+
+func play_wall_buy() -> void:
+	_trigger_2d(_buf_wall_buy, -3.0)
+
+
+func play_mystery_box_jingle(world_pos: Vector3 = Vector3.ZERO, spatial: bool = false) -> void:
+	if spatial:
+		_trigger_3d(_buf_mystery_jingle, world_pos, -1.5, 42.0)
+	_trigger_2d(_buf_mystery_jingle, -4.5 if spatial else -3.0)
+
+
+func play_mystery_box_reveal(world_pos: Vector3 = Vector3.ZERO, spatial: bool = false) -> void:
+	if spatial:
+		_trigger_3d(_buf_mystery_reveal, world_pos, -1.5, 36.0)
+	else:
+		_trigger_2d(_buf_mystery_reveal, -3.0)
+
+
+func play_teddy_laugh(world_pos: Vector3 = Vector3.ZERO, spatial: bool = false) -> void:
+	if spatial:
+		_trigger_3d(_buf_teddy_laugh, world_pos, 0.0, 50.0)
+	_trigger_2d(_buf_teddy_laugh, -2.5)
+
+
+func play_pap_process(world_pos: Vector3 = Vector3.ZERO, spatial: bool = false) -> void:
+	if spatial:
+		_trigger_3d(_buf_pap_process, world_pos, -1.0, 38.0)
+	_trigger_2d(_buf_pap_process, -4.5 if spatial else -2.5)
+
+
+func play_pap_ready(world_pos: Vector3 = Vector3.ZERO, spatial: bool = false) -> void:
+	if spatial:
+		_trigger_3d(_buf_pap_ready, world_pos, -0.5, 42.0)
+	_trigger_2d(_buf_pap_ready, -3.0)
+
+
+func play_elemental_proc(element: StringName, world_pos: Vector3 = Vector3.ZERO) -> void:
+	var buf: PackedVector2Array
+	match element:
+		&"fire":
+			buf = _buf_elem_fire
+		&"shock":
+			buf = _buf_elem_shock
+		&"cryo":
+			buf = _buf_elem_cryo
+		_:
+			return
+	if world_pos != Vector3.ZERO:
+		_trigger_3d(buf, world_pos, -2.0, 26.0)
+	else:
+		_trigger_2d(buf, -4.5)
 
 
 func _build_voice_pools() -> void:
@@ -326,6 +435,29 @@ func _presynthesize_sfx() -> void:
 	_buf_extraction_tick = _synth_extraction_tick()
 	_buf_extraction_victory = _synth_extraction_victory()
 	_buf_ammo_pickup = _synth_ammo_pickup()
+
+	# Milestone 4 SFX
+	_buf_melee_swing = _synth_melee_swing()
+	_buf_melee_hit = _synth_melee_hit()
+	_buf_rifle_shot.clear()
+	for i in range(3):
+		_buf_rifle_shot.append(_synth_rifle_shot(0.95 + float(i) * 0.05))
+	_buf_smg_shot.clear()
+	for i in range(3):
+		_buf_smg_shot.append(_synth_smg_shot(0.95 + float(i) * 0.05))
+	_buf_shotgun_shot = _synth_shotgun_shot()
+	_buf_wonder_ray = _synth_wonder_ray()
+	_buf_wonder_tesla = _synth_wonder_tesla()
+	_buf_pap_layer = _synth_pap_layer()
+	_buf_wall_buy = _synth_wall_buy()
+	_buf_mystery_jingle = _synth_mystery_jingle()
+	_buf_mystery_reveal = _synth_mystery_reveal()
+	_buf_teddy_laugh = _synth_teddy_laugh()
+	_buf_pap_process = _synth_pap_process()
+	_buf_pap_ready = _synth_pap_ready()
+	_buf_elem_fire = _synth_elem_fire()
+	_buf_elem_shock = _synth_elem_shock()
+	_buf_elem_cryo = _synth_elem_cryo()
 
 
 func _synth_gunshot(pitch_scale: float) -> PackedVector2Array:
@@ -920,6 +1052,348 @@ func _synth_ammo_pickup() -> PackedVector2Array:
 			var e2: float = exp(-lt * 28.0)
 			s += (sin(TAU * 2120.0 * lt) * 0.48 + sin(TAU * 1060.0 * lt) * 0.28) * e2
 		out[i] = Vector2(clampf(s * 0.75, -0.95, 0.95), clampf(s * 0.75, -0.95, 0.95))
+	return out
+
+
+func _synth_melee_swing() -> PackedVector2Array:
+	var duration: float = 0.22
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var u: float = t / duration
+		var env: float = sin(PI * clampf(u, 0.0, 1.0))
+		lp = lerpf(lp, _rng.randf_range(-1.0, 1.0), lerpf(0.10, 0.40, u))
+		var blade: float = sin(TAU * lerpf(520.0, 210.0, u) * t) * 0.22
+		var s: float = tanh((lp * 0.85 + blade) * env * 1.4) * 0.78
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_melee_hit() -> PackedVector2Array:
+	var duration: float = 0.20
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var freq: float = 190.0 * exp(-t * 24.0) + 48.0
+		phase += TAU * freq / SAMPLE_RATE
+		var thud: float = sin(phase) * exp(-t * 22.0) * 0.90
+		var crunch: float = _rng.randf_range(-1.0, 1.0) * exp(-t * 44.0) * 0.65
+		var metallic: float = sin(TAU * 1650.0 * t) * exp(-t * 48.0) * 0.24
+		var s: float = tanh((thud + crunch + metallic) * 1.5) * 0.88
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_rifle_shot(pitch_scale: float) -> PackedVector2Array:
+	var duration: float = 0.30
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	var lp: float = 0.0
+	var hp_in: float = 0.0
+	var hp_out: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		var hp: float = 0.82 * (hp_out + white - hp_in)
+		hp_in = white
+		hp_out = hp
+		var freq: float = (210.0 * exp(-t * 28.0) + 46.0) * pitch_scale
+		phase += TAU * freq / SAMPLE_RATE
+		var body: float = sin(phase) * exp(-t * 17.0) * 0.85
+		lp = lerpf(lp, white, 0.20)
+		var s: float = hp * exp(-t * 50.0) * 0.95 + body + lp * exp(-t * 13.0) * 0.65
+		s = tanh(s * 1.55) * 0.90
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_smg_shot(pitch_scale: float) -> PackedVector2Array:
+	var duration: float = 0.16
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		var freq: float = (310.0 * exp(-t * 48.0) + 74.0) * pitch_scale
+		phase += TAU * freq / SAMPLE_RATE
+		lp = lerpf(lp, white, 0.28)
+		var snap: float = white * exp(-t * 74.0) * 0.78
+		var pop: float = sin(phase) * exp(-t * 32.0) * 0.68
+		var tail: float = lp * exp(-t * 24.0) * 0.45
+		var s: float = tanh((snap + pop + tail) * 1.35) * 0.82
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_shotgun_shot() -> PackedVector2Array:
+	var duration: float = 0.44
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	var lp1: float = 0.0
+	var lp2: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		var freq: float = 155.0 * exp(-t * 15.0) + 34.0
+		phase += TAU * freq / SAMPLE_RATE
+		var boom: float = sin(phase) * exp(-t * 9.5) * 1.05
+		var crack: float = white * exp(-t * 36.0) * 0.95
+		lp1 = lerpf(lp1, white, 0.16)
+		lp2 = lerpf(lp2, lp1, 0.18)
+		var roar: float = lp2 * exp(-t * 7.5) * 0.95
+		var s: float = tanh((boom + crack + roar) * 1.6) * 0.93
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_wonder_ray() -> PackedVector2Array:
+	var duration: float = 0.34
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var freq: float = 1620.0 * exp(-t * 9.0) + 190.0
+		phase += TAU * freq / SAMPLE_RATE
+		var mod: float = sin(TAU * 42.0 * t) * 0.25 + 1.0
+		var laser: float = (sin(phase) * 0.65 + sin(phase * 2.0) * 0.28) * mod * exp(-t * 9.5)
+		var zap: float = _rng.randf_range(-1.0, 1.0) * exp(-t * 48.0) * 0.32
+		var s: float = tanh((laser + zap) * 1.35) * 0.85
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_wonder_tesla() -> PackedVector2Array:
+	var duration: float = 0.56
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var jitter: float = _rng.randf_range(-140.0, 140.0)
+		var freq: float = maxf(60.0, 520.0 * exp(-t * 4.5) + 120.0 + jitter * exp(-t * 3.0))
+		phase += TAU * freq / SAMPLE_RATE
+		var saw: float = fmod(phase / TAU, 1.0) * 2.0 - 1.0
+		var crackle: float = (_rng.randf_range(-1.0, 1.0) if _rng.randf() > 0.45 else 0.0) * exp(-t * 5.5) * 0.85
+		var env: float = minf(t / 0.015, 1.0) * exp(-t * 4.8)
+		var s: float = tanh((saw * 0.55 + crackle) * env * 1.65) * 0.88
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_pap_layer() -> PackedVector2Array:
+	var duration: float = 0.20
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var freq: float = 1180.0 * exp(-t * 14.0) + 280.0
+		phase += TAU * freq / SAMPLE_RATE
+		var env: float = minf(t / 0.008, 1.0) * exp(-t * 16.0)
+		var s: float = (sin(phase) * 0.55 + sin(phase * 1.5) * 0.35 + sin(TAU * 2240.0 * t) * 0.18) * env * 0.78
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_wall_buy() -> PackedVector2Array:
+	var duration: float = 0.46
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		# Quick chalk scrape followed by bright metallic coin cha-ching
+		if t < 0.12:
+			lp = lerpf(lp, _rng.randf_range(-1.0, 1.0), 0.35)
+			s += lp * sin(PI * (t / 0.12)) * 0.42
+		if t >= 0.08:
+			var lt: float = t - 0.08
+			s += (sin(TAU * 1318.5 * lt) * 0.45 + sin(TAU * 2637.0 * lt) * 0.20) * exp(-lt * 13.0)
+		if t >= 0.16:
+			var lt2: float = t - 0.16
+			s += (sin(TAU * 1975.5 * lt2) * 0.52 + sin(TAU * 3951.0 * lt2) * 0.18) * exp(-lt2 * 8.5)
+		out[i] = Vector2(clampf(s * 0.78, -0.95, 0.95), clampf(s * 0.78, -0.95, 0.95))
+	return out
+
+
+func _synth_mystery_jingle() -> PackedVector2Array:
+	# Spooky classic music-box arpeggio jingle (~2.2s)
+	var duration: float = 2.20
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var notes: Array[float] = [523.25, 622.25, 783.99, 987.77, 830.61, 698.46, 622.25, 783.99, 1046.50]
+	var note_step: float = 0.21
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		for idx in range(notes.size()):
+			var start_t: float = float(idx) * note_step
+			if t >= start_t:
+				var lt: float = t - start_t
+				var f: float = notes[idx]
+				var env: float = minf(lt / 0.008, 1.0) * exp(-lt * 5.2)
+				s += (sin(TAU * f * lt) * 0.38 + sin(TAU * f * 2.0 * lt) * 0.14 + sin(TAU * f * 3.0 * lt) * 0.06) * env
+		s = tanh(s * 1.1) * 0.74
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_mystery_reveal() -> PackedVector2Array:
+	var duration: float = 0.62
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var env: float = minf(t / 0.015, 1.0) * exp(-t * 4.5)
+		var s: float = (
+			sin(TAU * 587.33 * t) * 0.35 +
+			sin(TAU * 880.00 * t) * 0.35 +
+			sin(TAU * 1174.66 * t) * 0.28 +
+			sin(TAU * 1760.00 * t) * 0.16
+		) * env * 0.78
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_teddy_laugh() -> PackedVector2Array:
+	# Creepy high-pitched giggling ha-ha-ha-ha descending cadence
+	var duration: float = 1.65
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var syllables: Array[Array] = [
+		[0.04, 0.20, 620.0],
+		[0.28, 0.20, 560.0],
+		[0.52, 0.22, 680.0],
+		[0.78, 0.24, 520.0],
+		[1.06, 0.45, 440.0],
+	]
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		for syl in syllables:
+			var st: float = float(syl[0])
+			var dur: float = float(syl[1])
+			var base_f: float = float(syl[2])
+			if t >= st and t < st + dur:
+				var lt: float = t - st
+				var u: float = lt / dur
+				var env: float = sin(PI * clampf(u, 0.0, 1.0))
+				var vib: float = sin(TAU * 16.0 * lt) * 28.0
+				var f: float = base_f * (1.0 - 0.18 * u) + vib
+				var tone: float = sin(TAU * f * lt) * 0.55 + sin(TAU * f * 2.0 * lt) * 0.25 + sin(TAU * f * 3.0 * lt) * 0.12
+				s += tone * env
+		s = tanh(s * 1.25) * 0.76
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_pap_process() -> PackedVector2Array:
+	# Mechanical rollers, whirring gears, pneumatic clanks & energetic upgrade hum (~2.6s)
+	var duration: float = 2.60
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var motor_phase: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var u: float = t / duration
+		var env: float = minf(t / 0.08, 1.0) * minf((duration - t) / 0.18, 1.0)
+		var rpm_freq: float = lerpf(75.0, 260.0, u)
+		motor_phase += TAU * rpm_freq / SAMPLE_RATE
+		var hum: float = (sin(motor_phase) * 0.42 + (fmod(motor_phase / TAU, 1.0) * 2.0 - 1.0) * 0.24)
+		# Periodic mechanical gear clanks
+		var clank: float = 0.0
+		var beat: float = fmod(t, 0.32)
+		if beat < 0.06:
+			clank = (sin(TAU * 920.0 * beat) * 0.45 + _rng.randf_range(-0.35, 0.35)) * exp(-beat * 55.0)
+		# Electric forge arc crackle
+		lp = lerpf(lp, _rng.randf_range(-1.0, 1.0), 0.22)
+		var spark: float = lp * (0.20 + 0.25 * sin(TAU * 9.0 * t))
+		var s: float = tanh((hum + clank + spark) * 1.25) * maxf(env, 0.0) * 0.72
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_pap_ready() -> PackedVector2Array:
+	# Crisp toaster/forge bell DING + radiant power chord
+	var duration: float = 0.95
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var bell: float = (sin(TAU * 1567.98 * t) * 0.55 + sin(TAU * 3135.96 * t) * 0.28 + sin(TAU * 4703.94 * t) * 0.12) * minf(t / 0.006, 1.0) * exp(-t * 3.8)
+		var chord: float = 0.0
+		if t >= 0.08:
+			var lt: float = t - 0.08
+			var c_env: float = minf(lt / 0.02, 1.0) * exp(-lt * 2.8)
+			chord = (sin(TAU * 392.0 * lt) * 0.30 + sin(TAU * 493.88 * lt) * 0.25 + sin(TAU * 587.33 * lt) * 0.25) * c_env
+		var s: float = tanh((bell + chord) * 1.15) * 0.80
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_elem_fire() -> PackedVector2Array:
+	var duration: float = 0.36
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		lp = lerpf(lp, _rng.randf_range(-1.0, 1.0), 0.16)
+		var env: float = minf(t / 0.02, 1.0) * exp(-t * 6.5)
+		var s: float = tanh((lp * 1.1 + sin(TAU * 110.0 * t) * 0.35) * env * 1.4) * 0.78
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_elem_shock() -> PackedVector2Array:
+	var duration: float = 0.28
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var env: float = exp(-t * 11.0)
+		var zap: float = (sin(TAU * (880.0 + _rng.randf_range(-220.0, 220.0)) * t) * 0.55 + _rng.randf_range(-0.5, 0.5)) * env
+		out[i] = Vector2(clampf(zap * 0.8, -0.95, 0.95), clampf(zap * 0.8, -0.95, 0.95))
+	return out
+
+
+func _synth_elem_cryo() -> PackedVector2Array:
+	var duration: float = 0.34
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var env: float = minf(t / 0.01, 1.0) * exp(-t * 8.5)
+		var chime: float = (sin(TAU * 2349.3 * t) * 0.38 + sin(TAU * 3520.0 * t) * 0.28 + _rng.randf_range(-0.25, 0.25) * exp(-t * 24.0)) * env
+		out[i] = Vector2(clampf(chime * 0.8, -0.95, 0.95), clampf(chime * 0.8, -0.95, 0.95))
 	return out
 
 

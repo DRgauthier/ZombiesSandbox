@@ -18,6 +18,7 @@ var _cylinder_rest_pos := Vector3(0.0, 0.036, 0.008)
 func _init() -> void:
 	weapon_id = &"heavy_revolver"
 	display_name = "VULTURE .44"
+	pap_display_name = "OLD FAITHFUL"
 	damage = 82.0
 	fire_rate = 2.1
 	automatic = false

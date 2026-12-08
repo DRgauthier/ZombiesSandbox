@@ -85,6 +85,19 @@ var _beacon_charge_elapsed: float = 0.0
 # Supply Crates
 var _supply_crates: Array[Dictionary] = [] # { "node": Node3D, "lid": Node3D, "glow": MeshInstance3D, "pos": Vector3, "looted": bool }
 
+# Milestone 4 Classic Zombies Economy Machines
+const WALL_BUY_SCENE: PackedScene = preload("res://scenes/wall_buy.tscn")
+const MYSTERY_BOX_SCENE: PackedScene = preload("res://scenes/mystery_box.tscn")
+const PACK_A_PUNCH_SCENE: PackedScene = preload("res://scenes/pack_a_punch.tscn")
+
+var _wall_mount_spots: Array[Dictionary] = [] # { "pos": Vector3, "rot_y": float, "cell": Vector2i }
+var _wall_buys: Array[WallBuy] = []
+var _mystery_box: MysteryBox
+var _mystery_box_spawn_points: Array[Transform3D] = []
+var _pack_a_punch: PackAPunch
+var _pap_cell: Vector2i = Vector2i(0, 0)
+var _pap_pos: Vector3 = Vector3.ZERO
+
 # Artery quarantine gate animated bars
 var _gate_bars: Array[Node3D] = []
 var _gates_open: bool = false
@@ -145,9 +158,12 @@ func generate_zone(seed_value: int = -1) -> int:
 	_build_world_containers()
 	_build_base_ground_and_perimeter()
 	_build_all_tiles()
-	_scatter_obstacles()
 	_build_player_spawn()
 	_build_extraction_beacon()
+	_build_pack_a_punch()
+	_build_mystery_box()
+	_build_wall_buys()
+	_scatter_obstacles()
 	_build_supply_crates()
 	_bake_navigation()
 
@@ -185,7 +201,7 @@ func _process(delta: float) -> void:
 			_beacon_light.light_energy = 3.0
 
 
-func update_objectives(delta: float, player_pos: Vector3) -> Dictionary:
+func update_objectives(delta: float, player_pos: Vector3, player_ref: PlayerController = null) -> Dictionary:
 	# Update charging beacon progress
 	if _beacon_state == BeaconState.CHARGING:
 		var dist_to_beacon: float = Vector2(player_pos.x - _beacon_pos.x, player_pos.z - _beacon_pos.z).length()
@@ -197,13 +213,50 @@ func update_objectives(delta: float, player_pos: Vector3) -> Dictionary:
 		if _beacon_charge_elapsed >= BEACON_CHARGE_DURATION:
 			_complete_beacon()
 
-	# Return closest combat interactable (Beacon or Supply Crate)
+	# Find the closest valid combat interactable across all machines and objectives
+	var best_result: Dictionary = {}
+	var best_dist: float = 9999.0
+
+	if _pack_a_punch != null and is_instance_valid(_pack_a_punch) and _pack_a_punch.is_player_in_range(player_pos):
+		var d_pap: float = Vector2(player_pos.x - _pack_a_punch.global_position.x, player_pos.z - _pack_a_punch.global_position.z).length()
+		if d_pap < best_dist:
+			best_dist = d_pap
+			best_result = {
+				"type": "pack_a_punch",
+				"target": _pack_a_punch,
+				"prompt": _pack_a_punch.get_interaction_prompt(player_ref),
+			}
+
+	if _mystery_box != null and is_instance_valid(_mystery_box) and _mystery_box.is_player_in_range(player_pos):
+		var d_box: float = Vector2(player_pos.x - _mystery_box.global_position.x, player_pos.z - _mystery_box.global_position.z).length()
+		if d_box < best_dist:
+			best_dist = d_box
+			best_result = {
+				"type": "mystery_box",
+				"target": _mystery_box,
+				"prompt": _mystery_box.get_interaction_prompt(player_ref),
+			}
+
+	for wb in _wall_buys:
+		if wb == null or not is_instance_valid(wb):
+			continue
+		if wb.is_player_in_range(player_pos):
+			var d_wb: float = Vector2(player_pos.x - wb.global_position.x, player_pos.z - wb.global_position.z).length()
+			if d_wb < best_dist:
+				best_dist = d_wb
+				best_result = {
+					"type": "wall_buy",
+					"target": wb,
+					"prompt": wb.get_interaction_prompt(player_ref),
+				}
+
 	if _beacon_state == BeaconState.INACTIVE:
 		var b_dist: float = Vector2(player_pos.x - _beacon_pos.x, player_pos.z - _beacon_pos.z).length()
-		if b_dist <= BEACON_INTERACT_RADIUS and absf(player_pos.y - _beacon_pos.y) < 2.6:
-			return {
+		if b_dist <= BEACON_INTERACT_RADIUS and absf(player_pos.y - _beacon_pos.y) < 2.6 and b_dist < best_dist:
+			best_dist = b_dist
+			best_result = {
 				"type": "beacon",
-				"prompt": "[E] Activate Extraction Beacon (Call Bus Early)",
+				"prompt": "[E / F] Activate Extraction Beacon (Call Bus Early)",
 			}
 
 	for idx in range(_supply_crates.size()):
@@ -212,14 +265,15 @@ func update_objectives(delta: float, player_pos: Vector3) -> Dictionary:
 			continue
 		var cpos: Vector3 = crate["pos"]
 		var c_dist: float = Vector2(player_pos.x - cpos.x, player_pos.z - cpos.z).length()
-		if c_dist <= CRATE_INTERACT_RADIUS and absf(player_pos.y - cpos.y) < 2.4:
-			return {
+		if c_dist <= CRATE_INTERACT_RADIUS and absf(player_pos.y - cpos.y) < 2.4 and c_dist < best_dist:
+			best_dist = c_dist
+			best_result = {
 				"type": "supply_crate",
 				"index": idx,
-				"prompt": "[E] Scavenge Supply Crate (Ammo + Medkit)",
+				"prompt": "[E / F] Scavenge Supply Crate (Ammo + Medkit)",
 			}
 
-	return {}
+	return best_result
 
 
 func activate_beacon() -> bool:
@@ -290,6 +344,22 @@ func get_beacon_state() -> BeaconState:
 	return _beacon_state
 
 
+func get_wall_buys() -> Array[WallBuy]:
+	return _wall_buys
+
+
+func get_mystery_box() -> MysteryBox:
+	return _mystery_box
+
+
+func get_mystery_box_spawn_points() -> Array[Transform3D]:
+	return _mystery_box_spawn_points
+
+
+func get_pack_a_punch() -> PackAPunch:
+	return _pack_a_punch
+
+
 func get_tile_type_counts() -> Dictionary:
 	return _tile_counts.duplicate()
 
@@ -319,6 +389,11 @@ func _clear_existing_zone() -> void:
 	_grid.clear()
 	_spawn_anchors.clear()
 	_supply_crates.clear()
+	_wall_mount_spots.clear()
+	_wall_buys.clear()
+	_mystery_box = null
+	_mystery_box_spawn_points.clear()
+	_pack_a_punch = null
 	_gate_bars.clear()
 	_tile_counts.clear()
 	_beacon_state = BeaconState.INACTIVE
@@ -1118,6 +1193,30 @@ func _build_single_closed_wall(gx: int, gz: int, center: Vector3, dir_bit: int, 
 		_mat_dark_metal, Vector3(pos.x, h + 0.14, pos.z)
 	)
 
+	# Record flush inner wall surface spot for Milestone 4 Chalk Wall Buys (+Z faces street)
+	var inner_dist: float = TILE_SIZE * 0.5 - depth - 0.03
+	var mount_pos: Vector3
+	var mount_rot_y: float = 0.0
+	match dir_bit:
+		DIR_N:
+			mount_pos = center + Vector3(0.0, 1.55, -inner_dist)
+			mount_rot_y = 0.0
+		DIR_S:
+			mount_pos = center + Vector3(0.0, 1.55, inner_dist)
+			mount_rot_y = 180.0
+		DIR_W:
+			mount_pos = center + Vector3(-inner_dist, 1.55, 0.0)
+			mount_rot_y = 90.0
+		_:
+			mount_pos = center + Vector3(inner_dist, 1.55, 0.0)
+			mount_rot_y = -90.0
+
+	_wall_mount_spots.append({
+		"pos": mount_pos,
+		"rot_y": mount_rot_y,
+		"cell": Vector2i(gx, gz),
+	})
+
 
 func _scatter_obstacles() -> void:
 	var player_spawn_world: Vector3 = get_cell_world_center(_player_spawn_cell.x, _player_spawn_cell.y)
@@ -1158,10 +1257,24 @@ func _scatter_obstacles() -> void:
 				# Never block the Main Road Artery lane so the Extraction Bus drives cleanly!
 				if _is_inside_bus_corridor(world_pos):
 					continue
-				# Keep clear around Player Spawn and Extraction Beacon
+				# Keep clear around Player Spawn, Extraction Beacon, Pack-a-Punch, Mystery Box pads, and Wall Buys
 				if world_pos.distance_to(player_spawn_world) < 4.2:
 					continue
 				if world_pos.distance_to(_beacon_pos) < 3.8:
+					continue
+				if _pack_a_punch != null and world_pos.distance_to(_pap_pos) < 4.4:
+					continue
+				var near_economy_prop: bool = false
+				for pad in _mystery_box_spawn_points:
+					if world_pos.distance_to(pad.origin) < 3.8:
+						near_economy_prop = true
+						break
+				if not near_economy_prop:
+					for wb in _wall_buys:
+						if wb != null and Vector2(world_pos.x - wb.position.x, world_pos.z - wb.position.z).length() < 3.2:
+							near_economy_prop = true
+							break
+				if near_economy_prop:
 					continue
 
 				var yaw_deg: float = _rng.randf_range(-35.0, 35.0) + (90.0 if _rng.randf() > 0.5 else 0.0)
@@ -1319,13 +1432,238 @@ func _build_extraction_beacon() -> void:
 	_beacon_root.add_child(_beacon_light)
 
 
+func _build_pack_a_punch() -> void:
+	# Place Pack-a-Punch in a high-risk area (prefer DEAD_END or narrow ALLEYWAY far from player spawn)
+	var best_cell := Vector2i(0, 0)
+	var best_score: float = -9999.0
+
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			var c := Vector2i(gx, gz)
+			if bool(_grid[gz][gx]["is_artery"]) or c == _player_spawn_cell or c == _beacon_cell:
+				continue
+			var tile_type: TileType = _grid[gz][gx]["type"]
+			var dist_spawn: float = float(abs(gx - _player_spawn_cell.x) + abs(gz - _player_spawn_cell.y))
+			var risk_bonus: float = 0.0
+			if tile_type == TileType.DEAD_END:
+				risk_bonus = 6.0
+			elif tile_type == TileType.ALLEYWAY:
+				risk_bonus = 3.5
+			elif tile_type == TileType.ABANDONED_STOREFRONT:
+				risk_bonus = 1.5
+			var score: float = risk_bonus + dist_spawn * 1.25 + _rng.randf_range(0.0, 0.4)
+			if score > best_score:
+				best_score = score
+				best_cell = c
+
+	_pap_cell = best_cell
+	var center: Vector3 = get_cell_world_center(_pap_cell.x, _pap_cell.y)
+	var mask: int = int(_grid[_pap_cell.y][_pap_cell.x]["mask"])
+	var tile_type: TileType = _grid[_pap_cell.y][_pap_cell.x]["type"]
+
+	# Face Pack-a-Punch toward the open street entrance, recessed cleanly away from center traffic
+	var yaw_deg: float = 0.0
+	var local_offset := Vector3.ZERO
+	if tile_type == TileType.DEAD_END:
+		if (mask & DIR_N) != 0:
+			local_offset = Vector3(0.0, 0.0, 0.8)
+			yaw_deg = 180.0
+		elif (mask & DIR_S) != 0:
+			local_offset = Vector3(0.0, 0.0, -0.8)
+			yaw_deg = 0.0
+		elif (mask & DIR_W) != 0:
+			local_offset = Vector3(0.8, 0.0, 0.0)
+			yaw_deg = -90.0
+		else:
+			local_offset = Vector3(-0.8, 0.0, 0.0)
+			yaw_deg = 90.0
+	else:
+		if (mask & DIR_N) == 0:
+			local_offset = Vector3(0.0, 0.0, -2.0)
+			yaw_deg = 0.0
+		elif (mask & DIR_S) == 0:
+			local_offset = Vector3(0.0, 0.0, 2.0)
+			yaw_deg = 180.0
+		elif (mask & DIR_W) == 0:
+			local_offset = Vector3(-2.0, 0.0, 0.0)
+			yaw_deg = 90.0
+		else:
+			local_offset = Vector3(2.0, 0.0, 0.0)
+			yaw_deg = -90.0
+
+	_pap_pos = center + local_offset
+	var pap_inst := PACK_A_PUNCH_SCENE.instantiate() as PackAPunch
+	pap_inst.name = "PackAPunch"
+	pap_inst.position = _pap_pos
+	pap_inst.rotation_degrees.y = yaw_deg
+	_geometry_root.add_child(pap_inst)
+	_pack_a_punch = pap_inst
+
+
+func _build_mystery_box() -> void:
+	_mystery_box_spawn_points.clear()
+	var candidate_cells: Array[Vector2i] = []
+
+	for gz in range(GRID_SIZE):
+		for gx in range(GRID_SIZE):
+			var c := Vector2i(gx, gz)
+			if bool(_grid[gz][gx]["is_artery"]) or c == _player_spawn_cell or c == _beacon_cell or c == _pap_cell:
+				continue
+			candidate_cells.append(c)
+
+	# Deterministically shuffle and select up to 4 well-spaced Mystery Box spawn pads
+	for i in range(candidate_cells.size() - 1, 0, -1):
+		var j: int = _rng.randi() % (i + 1)
+		var tmp: Vector2i = candidate_cells[i]
+		candidate_cells[i] = candidate_cells[j]
+		candidate_cells[j] = tmp
+
+	# Put a medium-distance tile first so the initial box is discoverable without being right on spawn
+	candidate_cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		var da: int = abs(a.x - _player_spawn_cell.x) + abs(a.y - _player_spawn_cell.y)
+		var db: int = abs(b.x - _player_spawn_cell.x) + abs(b.y - _player_spawn_cell.y)
+		return abs(da - 2) < abs(db - 2)
+	)
+
+	var chosen_cells: Array[Vector2i] = []
+	for c in candidate_cells:
+		if chosen_cells.size() >= 4:
+			break
+		var too_close: bool = false
+		for existing in chosen_cells:
+			if abs(c.x - existing.x) + abs(c.y - existing.y) < 2:
+				too_close = true
+				break
+		if not too_close:
+			chosen_cells.append(c)
+
+	# Fill up to 4 even if grid is tight
+	for c in candidate_cells:
+		if chosen_cells.size() >= 4:
+			break
+		if not chosen_cells.has(c):
+			chosen_cells.append(c)
+
+	var mat_pad := MeshBuilder.create_flat_material(Color(0.14, 0.24, 0.34), 0.72, 0.2, Color(0.14, 0.55, 0.85), 0.8)
+	for idx in range(chosen_cells.size()):
+		var c: Vector2i = chosen_cells[idx]
+		var center: Vector3 = get_cell_world_center(c.x, c.y)
+		var mask: int = int(_grid[c.y][c.x]["mask"])
+		var local_off := Vector3(0.0, 0.0, 0.0)
+		var yaw_deg: float = 0.0
+		if (mask & DIR_N) == 0:
+			local_off = Vector3(0.0, 0.0, -1.8)
+			yaw_deg = 0.0
+		elif (mask & DIR_S) == 0:
+			local_off = Vector3(0.0, 0.0, 1.8)
+			yaw_deg = 180.0
+		elif (mask & DIR_W) == 0:
+			local_off = Vector3(-1.8, 0.0, 0.0)
+			yaw_deg = 90.0
+		elif (mask & DIR_E) == 0:
+			local_off = Vector3(1.8, 0.0, 0.0)
+			yaw_deg = -90.0
+
+		var pad_pos: Vector3 = center + local_off
+		if _is_inside_bus_corridor(pad_pos):
+			pad_pos = center
+
+		var xform := Transform3D(Basis(Vector3.UP, deg_to_rad(yaw_deg)), pad_pos)
+		_mystery_box_spawn_points.append(xform)
+
+		# Subtle glowing blue chalk pad marking every designated Mystery Box location
+		MeshBuilder.add_mesh_part(
+			_visual_root, "MysteryBoxPad_%d" % idx,
+			MeshBuilder.create_faceted_box(Vector3(2.30, 0.04, 1.15)),
+			mat_pad, pad_pos + Vector3(0.0, 0.025, 0.0), Vector3(0.0, yaw_deg, 0.0), false
+		)
+
+	var box_inst := MYSTERY_BOX_SCENE.instantiate() as MysteryBox
+	box_inst.name = "MysteryBox"
+	_visual_root.add_child(box_inst)
+	box_inst.configure_spawn_points(_mystery_box_spawn_points, 0, zone_seed)
+	_mystery_box = box_inst
+
+
+func _build_wall_buys() -> void:
+	_wall_buys.clear()
+	if _wall_mount_spots.is_empty():
+		return
+
+	var spawn_world: Vector3 = get_cell_world_center(_player_spawn_cell.x, _player_spawn_cell.y)
+	var valid_spots: Array[Dictionary] = []
+	for spot in _wall_mount_spots:
+		var pos: Vector3 = spot["pos"]
+		var c: Vector2i = spot["cell"]
+		if c == _pap_cell:
+			continue
+		if _is_inside_bus_corridor(pos):
+			continue
+		if pos.distance_to(_beacon_pos) < 3.6:
+			continue
+		var too_close_pad: bool = false
+		for pad in _mystery_box_spawn_points:
+			if pos.distance_to(pad.origin) < 3.2:
+				too_close_pad = true
+				break
+		if too_close_pad:
+			continue
+		valid_spots.append(spot)
+
+	if valid_spots.is_empty():
+		valid_spots = _wall_mount_spots.duplicate()
+
+	# Sort spots by distance from player spawn so M1 Garand (500 pts) is placed right near spawn,
+	# followed by MP-40, Trench Shotgun, and STG-44 progressively deeper across the district!
+	valid_spots.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return (a["pos"] as Vector3).distance_to(spawn_world) < (b["pos"] as Vector3).distance_to(spawn_world)
+	)
+
+	var used_cells: Dictionary = {}
+	var chosen_spots: Array[Dictionary] = []
+
+	# Pick spot #0 closest to player spawn for M1 Garand
+	if not valid_spots.is_empty():
+		chosen_spots.append(valid_spots[0])
+		used_cells[valid_spots[0]["cell"]] = true
+
+	# Pick remaining 3 wall buy spots spread across different cells & distances
+	var target_count: int = WeaponCatalog.WALL_BUY_ORDER.size()
+	for idx in range(1, valid_spots.size()):
+		if chosen_spots.size() >= target_count:
+			break
+		var cand: Dictionary = valid_spots[idx]
+		var c: Vector2i = cand["cell"]
+		if used_cells.has(c):
+			continue
+		var min_sep_ok: bool = true
+		for prev in chosen_spots:
+			if (cand["pos"] as Vector3).distance_to(prev["pos"] as Vector3) < 13.0:
+				min_sep_ok = false
+				break
+		if min_sep_ok or idx >= valid_spots.size() - (target_count - chosen_spots.size()):
+			chosen_spots.append(cand)
+			used_cells[c] = true
+
+	for i in range(mini(chosen_spots.size(), WeaponCatalog.WALL_BUY_ORDER.size())):
+		var spot: Dictionary = chosen_spots[i]
+		var weapon_id: StringName = WeaponCatalog.WALL_BUY_ORDER[i]
+		var wb := WALL_BUY_SCENE.instantiate() as WallBuy
+		wb.name = "WallBuy_%s" % String(weapon_id)
+		wb.position = spot["pos"]
+		wb.rotation_degrees.y = float(spot["rot_y"])
+		_visual_root.add_child(wb)
+		wb.configure(weapon_id)
+		_wall_buys.append(wb)
+
+
 func _build_supply_crates() -> void:
 	_supply_crates.clear()
 	var crate_cells: Array[Vector2i] = []
 	for gz in range(GRID_SIZE):
 		for gx in range(GRID_SIZE):
 			var c := Vector2i(gx, gz)
-			if bool(_grid[gz][gx]["is_artery"]) or c == _player_spawn_cell or c == _beacon_cell:
+			if bool(_grid[gz][gx]["is_artery"]) or c == _player_spawn_cell or c == _beacon_cell or c == _pap_cell:
 				continue
 			var t: TileType = _grid[gz][gx]["type"]
 			if t == TileType.DEAD_END or t == TileType.ABANDONED_STOREFRONT or t == TileType.GAS_STATION or t == TileType.ALLEYWAY:

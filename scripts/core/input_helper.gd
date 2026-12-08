@@ -12,8 +12,13 @@ static func ensure_input_actions() -> void:
 	_ensure_key_action(&"sprint", [KEY_SHIFT])
 	_ensure_key_action(&"jump", [KEY_SPACE])
 	_ensure_key_action(&"reload", [KEY_R])
-	_ensure_key_action(&"interact", [KEY_E])
+	_ensure_key_action(&"interact", [KEY_E, KEY_F])
 	_ensure_key_action(&"throw_grenade", [KEY_G])
+	_ensure_key_action(&"melee", [KEY_V])
+	_ensure_mouse_action(&"melee", MOUSE_BUTTON_RIGHT)
+	_ensure_key_action(&"weapon_slot_1", [KEY_1])
+	_ensure_key_action(&"weapon_slot_2", [KEY_2])
+	_ensure_key_action(&"weapon_swap", [KEY_Q])
 	_ensure_mouse_action(&"fire", MOUSE_BUTTON_LEFT)
 
 
@@ -46,17 +51,28 @@ static func set_tree_paused(tree: SceneTree, paused: bool) -> void:
 static func _ensure_key_action(action_name: StringName, keys: Array[Key]) -> void:
 	if not InputMap.has_action(action_name):
 		InputMap.add_action(action_name)
-	if InputMap.action_get_events(action_name).is_empty():
-		for key_code in keys:
-			var ev := InputEventKey.new()
-			ev.physical_keycode = key_code
-			InputMap.action_add_event(action_name, ev)
+	var existing: Array[InputEvent] = InputMap.action_get_events(action_name)
+	for key_code in keys:
+		var has_key: bool = false
+		for ev in existing:
+			if ev is InputEventKey:
+				var kev := ev as InputEventKey
+				if kev.physical_keycode == key_code or kev.keycode == key_code:
+					has_key = true
+					break
+		if not has_key:
+			var new_ev := InputEventKey.new()
+			new_ev.physical_keycode = key_code
+			InputMap.action_add_event(action_name, new_ev)
 
 
 static func _ensure_mouse_action(action_name: StringName, button: MouseButton) -> void:
 	if not InputMap.has_action(action_name):
 		InputMap.add_action(action_name)
-	if InputMap.action_get_events(action_name).is_empty():
-		var ev := InputEventMouseButton.new()
-		ev.button_index = button
-		InputMap.action_add_event(action_name, ev)
+	var existing: Array[InputEvent] = InputMap.action_get_events(action_name)
+	for ev in existing:
+		if ev is InputEventMouseButton and (ev as InputEventMouseButton).button_index == button:
+			return
+	var new_ev := InputEventMouseButton.new()
+	new_ev.button_index = button
+	InputMap.action_add_event(action_name, new_ev)

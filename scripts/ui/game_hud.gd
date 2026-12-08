@@ -10,6 +10,7 @@ signal resume_requested()
 signal save_data_requested()
 signal return_to_hub_requested()
 signal debug_add_scraps_requested()
+signal debug_add_points_requested()
 signal debug_summon_bus_requested()
 signal quit_requested()
 
@@ -34,9 +35,14 @@ var _headshot_toast: Label
 var _health_bar: ProgressBar
 var _health_fill_style: StyleBoxFlat
 var _health_label: Label
+var _points_label: Label
+var _points_popup_container: Control
+var _displayed_points: float = 500.0
+var _target_points: int = 500
 
 var _weapon_name_label: Label
 var _ammo_label: Label
+var _weapon_slots_label: Label
 var _grenade_label: Label
 var _reload_bar: ProgressBar
 var _reload_hint_label: Label
@@ -82,6 +88,7 @@ var _volume_slider: HSlider
 var _volume_value_label: Label
 var _btn_return_hub_pause: Button
 var _btn_debug_scraps_pause: Button
+var _btn_debug_points_pause: Button
 var _btn_debug_bus_pause: Button
 
 # Run Debrief / Game Over controls
@@ -123,6 +130,13 @@ func _process(delta: float) -> void:
 			low_hp_pulse = (1.0 - _low_health_ratio / 0.38) * (0.18 + 0.14 * pulse)
 
 		_damage_vignette.color = Color(0.72, 0.04, 0.04, clampf(_damage_flash_alpha + low_hp_pulse, 0.0, 0.62))
+
+		# Smooth rolling points counter animation
+		if _points_label != null and not is_equal_approx(_displayed_points, float(_target_points)):
+			var diff: float = float(_target_points) - _displayed_points
+			var roll_step: float = maxf(absf(diff) * 11.0, 260.0) * delta
+			_displayed_points = move_toward(_displayed_points, float(_target_points), roll_step)
+			_points_label.text = "%d PTS" % int(round(_displayed_points))
 	else:
 		_damage_flash_alpha = 0.0
 		_damage_vignette.color = Color(0.72, 0.04, 0.04, 0.0)
@@ -247,8 +261,79 @@ func flash_damage() -> void:
 	_damage_flash_alpha = 0.44
 
 
-func update_weapon_info(weapon_name: String, mag_ammo: int, reserve_ammo: int) -> void:
+func update_points(new_total: int, delta_amount: int, reason: String = "") -> void:
+	_target_points = new_total
+	if reason == "RESET" or reason == "HUB":
+		_displayed_points = float(new_total)
+		if _points_label != null:
+			_points_label.text = "%d PTS" % new_total
+		return
+
+	if delta_amount != 0 and _mode == HUDMode.COMBAT:
+		_spawn_points_popup(delta_amount, reason)
+
+
+func _spawn_points_popup(delta_amount: int, reason: String) -> void:
+	if _points_popup_container == null or not is_inside_tree():
+		return
+
+	var lbl := Label.new()
+	var prefix: String = "+" if delta_amount > 0 else ""
+	var suffix: String = ""
+	if delta_amount > 0 and (reason == "HEADSHOT" or reason == "MELEE"):
+		suffix = " %s" % reason
+	lbl.text = "%s%d%s" % [prefix, delta_amount, suffix]
+	lbl.add_theme_font_size_override("font_size", 20 if abs(delta_amount) >= 100 else 16)
+	lbl.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.90))
+	lbl.add_theme_constant_override("outline_size", 4)
+
+	var col: Color
+	if delta_amount < 0:
+		col = Color(1.0, 0.34, 0.28)
+	elif reason == "MELEE":
+		col = Color(0.42, 1.0, 0.62)
+	elif reason == "HEADSHOT":
+		col = Color(1.0, 0.86, 0.26)
+	else:
+		col = Color(0.98, 0.92, 0.56)
+	lbl.add_theme_color_override("font_color", col)
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var start_x: float = randf_range(0.0, 32.0)
+	var start_y: float = randf_range(-6.0, 6.0)
+	lbl.position = Vector2(start_x, start_y)
+	_points_popup_container.add_child(lbl)
+
+	var end_y: float = start_y - 44.0 if delta_amount > 0 else start_y + 34.0
+	var tween: Tween = lbl.create_tween()
+	tween.set_parallel(true)
+	tween.tween_property(lbl, "position", Vector2(start_x + 18.0, end_y), 0.85).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(lbl, "modulate:a", 0.0, 0.85).set_delay(0.12)
+	tween.chain().tween_callback(lbl.queue_free)
+
+
+func update_weapon_info(
+	weapon_name: String,
+	mag_ammo: int,
+	reserve_ammo: int,
+	pap_tier: int = 0,
+	elemental_mod: StringName = &""
+) -> void:
 	_weapon_name_label.text = weapon_name
+	if pap_tier > 0:
+		var accent: Color = WeaponBase.get_elemental_color(elemental_mod) if elemental_mod != &"" else Color(1.0, 0.44, 0.96)
+		_weapon_name_label.add_theme_color_override("font_color", accent)
+	else:
+		_weapon_name_label.add_theme_color_override("font_color", Color(0.76, 0.82, 0.90))
+
+	if mag_ammo < 0:
+		_ammo_label.text = "-- / --"
+		_ammo_label.add_theme_color_override("font_color", Color(0.76, 0.62, 0.94))
+		_reload_bar.visible = false
+		_reload_hint_label.text = "WEAPON IN PACK-A-PUNCH"
+		_reload_hint_label.visible = true
+		return
+
 	_ammo_label.text = "%d / %d" % [mag_ammo, reserve_ammo]
 
 	if mag_ammo == 0:
@@ -271,15 +356,34 @@ func update_weapon_info(weapon_name: String, mag_ammo: int, reserve_ammo: int) -
 		_reload_hint_label.visible = false
 
 
+func update_weapon_slots(slots_summary: Array, active_slot: int) -> void:
+	if _weapon_slots_label == null:
+		return
+	if slots_summary.is_empty():
+		_weapon_slots_label.text = "[1] EMPTY   |   [V] MELEE"
+		return
+	var parts: Array[String] = []
+	for i in range(slots_summary.size()):
+		var entry: Dictionary = slots_summary[i]
+		var wname: String = String(entry.get("name", "GUN"))
+		if wname.length() > 16:
+			wname = wname.substr(0, 15) + "."
+		if i == active_slot:
+			parts.append("[%d] >%s<" % [i + 1, wname])
+		else:
+			parts.append("[%d] %s" % [i + 1, wname])
+	_weapon_slots_label.text = "  |  ".join(parts)
+
+
 func update_grenades(current_count: int, max_count: int) -> void:
 	if _grenade_label == null:
 		return
 	if max_count <= 0:
-		_grenade_label.text = "FRAG [G]: 0 (Locked)"
-		_grenade_label.add_theme_color_override("font_color", Color(0.48, 0.52, 0.58))
+		_grenade_label.text = "[V] MELEE  |  FRAG [G]: 0 (Locked)"
+		_grenade_label.add_theme_color_override("font_color", Color(0.56, 0.62, 0.68))
 	else:
-		_grenade_label.text = "FRAGS [G]: %d / %d" % [current_count, max_count]
-		_grenade_label.add_theme_color_override("font_color", Color(0.98, 0.78, 0.30) if current_count > 0 else Color(0.55, 0.58, 0.62))
+		_grenade_label.text = "[V] MELEE  |  FRAGS [G]: %d / %d" % [current_count, max_count]
+		_grenade_label.add_theme_color_override("font_color", Color(0.98, 0.78, 0.30) if current_count > 0 else Color(0.58, 0.62, 0.68))
 
 
 func update_reload_progress(is_reloading: bool, progress: float) -> void:
@@ -510,11 +614,13 @@ func _update_pause_context_buttons() -> void:
 		_pause_title_label.text = "HUB MENU"
 		_btn_return_hub_pause.visible = false
 		_btn_debug_scraps_pause.visible = true
+		_btn_debug_points_pause.visible = false
 		_btn_debug_bus_pause.visible = false
 	else:
 		_pause_title_label.text = "PAUSED"
 		_btn_return_hub_pause.visible = true
 		_btn_debug_scraps_pause.visible = false
+		_btn_debug_points_pause.visible = true
 		_btn_debug_bus_pause.visible = true
 
 
@@ -637,6 +743,7 @@ func _build_ui() -> void:
 	_build_hub_panels()
 	_build_top_zone_panels()
 	_build_waypoints_and_extraction_bar()
+	_build_bottom_points_panel()
 	_build_bottom_health_panel()
 	_build_bottom_ammo_panel()
 	_build_deploy_transition_overlay()
@@ -953,6 +1060,59 @@ func _build_deploy_transition_overlay() -> void:
 	vbox.add_child(_deploy_status_label)
 
 
+func _build_bottom_points_panel() -> void:
+	var panel := _create_hud_panel(Vector2.ZERO, Vector2(280, 62))
+	panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	panel.offset_left = 24
+	panel.offset_top = -170
+	panel.offset_right = 304
+	panel.offset_bottom = -108
+	var p_style := StyleBoxFlat.new()
+	p_style.bg_color = Color(0.08, 0.09, 0.12, 0.84)
+	p_style.border_color = Color(0.98, 0.80, 0.28, 0.72)
+	p_style.set_border_width_all(1)
+	p_style.set_corner_radius_all(6)
+	panel.add_theme_stylebox_override("panel", p_style)
+	_combat_group.add_child(panel)
+
+	var hbox := HBoxContainer.new()
+	hbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hbox.offset_left = 14
+	hbox.offset_top = 6
+	hbox.offset_right = -14
+	hbox.offset_bottom = -6
+	panel.add_child(hbox)
+
+	var tag_lbl := Label.new()
+	tag_lbl.text = "POINTS"
+	tag_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	tag_lbl.add_theme_font_size_override("font_size", 13)
+	tag_lbl.add_theme_color_override("font_color", Color(0.84, 0.80, 0.64))
+	tag_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hbox.add_child(tag_lbl)
+
+	_points_label = Label.new()
+	_points_label.text = "500 PTS"
+	_points_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_points_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_points_label.add_theme_font_size_override("font_size", 28)
+	_points_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.30))
+	_points_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85))
+	_points_label.add_theme_constant_override("outline_size", 4)
+	hbox.add_child(_points_label)
+
+	# Floating point gain/spend pop-up container anchored immediately to the right of the Points card
+	_points_popup_container = Control.new()
+	_points_popup_container.name = "PointsPopupContainer"
+	_points_popup_container.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_points_popup_container.offset_left = 314
+	_points_popup_container.offset_top = -168
+	_points_popup_container.offset_right = 490
+	_points_popup_container.offset_bottom = -110
+	_points_popup_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_combat_group.add_child(_points_popup_container)
+
+
 func _build_bottom_health_panel() -> void:
 	var panel := _create_hud_panel(Vector2.ZERO, Vector2(280, 74))
 	panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
@@ -997,10 +1157,10 @@ func _build_bottom_health_panel() -> void:
 
 
 func _build_bottom_ammo_panel() -> void:
-	var panel := _create_hud_panel(Vector2.ZERO, Vector2(276, 114))
+	var panel := _create_hud_panel(Vector2.ZERO, Vector2(316, 134))
 	panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	panel.offset_left = -300
-	panel.offset_top = -136
+	panel.offset_left = -340
+	panel.offset_top = -156
 	panel.offset_right = -24
 	panel.offset_bottom = -22
 	_combat_group.add_child(panel)
@@ -1017,8 +1177,8 @@ func _build_bottom_ammo_panel() -> void:
 	_weapon_name_label = Label.new()
 	_weapon_name_label.text = "KESTREL 9MM"
 	_weapon_name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_weapon_name_label.add_theme_font_size_override("font_size", 13)
-	_weapon_name_label.add_theme_color_override("font_color", Color(0.70, 0.76, 0.84))
+	_weapon_name_label.add_theme_font_size_override("font_size", 14)
+	_weapon_name_label.add_theme_color_override("font_color", Color(0.76, 0.82, 0.90))
 	vbox.add_child(_weapon_name_label)
 
 	_ammo_label = Label.new()
@@ -1028,11 +1188,18 @@ func _build_bottom_ammo_panel() -> void:
 	_ammo_label.add_theme_color_override("font_color", Color(0.96, 0.97, 0.99))
 	vbox.add_child(_ammo_label)
 
+	_weapon_slots_label = Label.new()
+	_weapon_slots_label.text = "[1] >KESTREL 9MM<"
+	_weapon_slots_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_weapon_slots_label.add_theme_font_size_override("font_size", 11)
+	_weapon_slots_label.add_theme_color_override("font_color", Color(0.68, 0.78, 0.88))
+	vbox.add_child(_weapon_slots_label)
+
 	_grenade_label = Label.new()
-	_grenade_label.text = "FRAG [G]: 0 (Locked)"
+	_grenade_label.text = "[V] MELEE  |  FRAG [G]: 0 (Locked)"
 	_grenade_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_grenade_label.add_theme_font_size_override("font_size", 13)
-	_grenade_label.add_theme_color_override("font_color", Color(0.55, 0.60, 0.66))
+	_grenade_label.add_theme_font_size_override("font_size", 12)
+	_grenade_label.add_theme_color_override("font_color", Color(0.56, 0.62, 0.68))
 	vbox.add_child(_grenade_label)
 
 	_reload_bar = ProgressBar.new()
@@ -1066,16 +1233,16 @@ func _build_pause_menu() -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_pause_overlay.add_child(center)
 
-	var card := _create_modal_card(Vector2(440, 500))
+	var card := _create_modal_card(Vector2(440, 548))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
 	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
 	vbox.offset_left = 26
-	vbox.offset_top = 22
+	vbox.offset_top = 20
 	vbox.offset_right = -26
-	vbox.offset_bottom = -22
-	vbox.add_theme_constant_override("separation", 11)
+	vbox.offset_bottom = -20
+	vbox.add_theme_constant_override("separation", 10)
 	card.add_child(vbox)
 
 	_pause_title_label = Label.new()
@@ -1144,6 +1311,10 @@ func _build_pause_menu() -> void:
 	var btn_save_data := _create_action_button("SAVE DATA (EXPORT / IMPORT)", Color(0.20, 0.44, 0.60))
 	btn_save_data.pressed.connect(func() -> void: save_data_requested.emit())
 	vbox.add_child(btn_save_data)
+
+	_btn_debug_points_pause = _create_action_button("[DEBUG] +5000 RUN POINTS", Color(0.46, 0.24, 0.54))
+	_btn_debug_points_pause.pressed.connect(func() -> void: debug_add_points_requested.emit())
+	vbox.add_child(_btn_debug_points_pause)
 
 	_btn_debug_bus_pause = _create_action_button("[DEBUG] SUMMON EVAC BUS NOW", Color(0.24, 0.48, 0.30))
 	_btn_debug_bus_pause.pressed.connect(func() -> void: debug_summon_bus_requested.emit())

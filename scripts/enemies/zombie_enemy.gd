@@ -38,6 +38,14 @@ var _hit_flash_headshot: bool = false
 var _stagger_timer: float = 0.0
 var _knockback_velocity: Vector3 = Vector3.ZERO
 
+# Milestone 4 Elemental Ammo status effects (Fire/Burn, Shock/Stun, Cryo/Slow)
+var _burn_timer: float = 0.0
+var _burn_dps: float = 0.0
+var _burn_tick_accum: float = 0.0
+var _shock_stun_timer: float = 0.0
+var _cryo_timer: float = 0.0
+var _cryo_slow_factor: float = 0.0
+
 var _groan_timer: float = 3.0
 var _anim_phase: float = 0.0
 var _rng := RandomNumberGenerator.new()
@@ -92,6 +100,10 @@ func _physics_process(delta: float) -> void:
 		_update_death_animation(delta)
 		return
 
+	_update_elemental_statuses(delta)
+	if _is_dead:
+		return
+
 	_update_groan(delta)
 	_update_attack_timers(delta)
 
@@ -99,6 +111,19 @@ func _physics_process(delta: float) -> void:
 		velocity.y -= GRAVITY * delta
 	else:
 		velocity.y = 0.0
+
+	# Shock stun freezes locomotion and attacks while jittering the rig
+	if _shock_stun_timer > 0.0:
+		velocity.x = 0.0
+		velocity.z = 0.0
+		if _nav_agent != null:
+			_nav_agent.set_velocity(Vector3.ZERO)
+		if _visual_rig != null:
+			_visual_rig.position.x = sin(Time.get_ticks_msec() * 0.065) * 0.06
+		move_and_slide()
+		return
+	elif _visual_rig != null and not is_zero_approx(_visual_rig.position.x):
+		_visual_rig.position.x = 0.0
 
 	if _stagger_timer > 0.0:
 		_stagger_timer = maxf(0.0, _stagger_timer - delta)
@@ -109,6 +134,7 @@ func _physics_process(delta: float) -> void:
 		_update_locomotion_animation(delta, 0.25)
 		return
 
+	var effective_speed: float = get_effective_move_speed()
 	var horizontal_vel: Vector3 = Vector3.ZERO
 	if target_player != null and is_instance_valid(target_player):
 		var to_player: Vector3 = target_player.global_position - global_position
@@ -127,8 +153,10 @@ func _physics_process(delta: float) -> void:
 				_nav_agent.target_position = target_player.global_position
 
 			var desired_dir: Vector3 = _compute_navigation_direction(flat_to_player)
-			var desired_vel: Vector3 = desired_dir * move_speed
-			_nav_agent.set_velocity(desired_vel)
+			var desired_vel: Vector3 = desired_dir * effective_speed
+			if _nav_agent != null:
+				_nav_agent.max_speed = effective_speed
+				_nav_agent.set_velocity(desired_vel)
 
 			if _has_safe_velocity:
 				horizontal_vel = Vector3(_safe_velocity.x, 0.0, _safe_velocity.z)
@@ -148,6 +176,50 @@ func _physics_process(delta: float) -> void:
 	_update_locomotion_animation(delta, speed_ratio)
 
 
+func get_effective_move_speed() -> float:
+	if _cryo_timer > 0.0:
+		return maxf(0.85, move_speed * (1.0 - clampf(_cryo_slow_factor, 0.0, 0.75)))
+	return move_speed
+
+
+func apply_burn(dps: float = 20.0, duration: float = 4.0) -> void:
+	if _is_dead:
+		return
+	_burn_dps = maxf(_burn_dps, dps)
+	_burn_timer = maxf(_burn_timer, duration)
+	_refresh_status_tint()
+
+
+func apply_shock(stun_duration: float = 1.8, arc_damage: float = 0.0) -> void:
+	if _is_dead:
+		return
+	_shock_stun_timer = maxf(_shock_stun_timer, stun_duration)
+	_attack_windup_pending = false
+	_refresh_status_tint()
+	if arc_damage > 0.0:
+		receive_damage(arc_damage, 1.0, false, global_position + Vector3(0.0, 1.0, 0.0), Vector3.UP)
+
+
+func apply_cryo(slow_factor: float = 0.55, duration: float = 4.5) -> void:
+	if _is_dead:
+		return
+	_cryo_slow_factor = maxf(_cryo_slow_factor, slow_factor)
+	_cryo_timer = maxf(_cryo_timer, duration)
+	_refresh_status_tint()
+
+
+func is_burning() -> bool:
+	return _burn_timer > 0.0
+
+
+func is_shocked() -> bool:
+	return _shock_stun_timer > 0.0
+
+
+func is_chilled() -> bool:
+	return _cryo_timer > 0.0
+
+
 func receive_damage(
 	base_damage: float,
 	zone_multiplier: float,
@@ -158,7 +230,8 @@ func receive_damage(
 	if _is_dead:
 		return {"hit": false, "is_headshot": false, "is_kill": false, "damage": 0.0}
 
-	var total_damage: float = base_damage * zone_multiplier
+	var cryo_mult: float = 1.25 if _cryo_timer > 0.0 else 1.0
+	var total_damage: float = base_damage * zone_multiplier * cryo_mult
 	current_health -= total_damage
 	_trigger_hit_flash(was_headshot)
 
@@ -307,6 +380,62 @@ func _update_hit_flash(delta: float) -> void:
 		return
 	_hit_flash_timer -= delta
 	if _hit_flash_timer <= 0.0:
+		_refresh_status_tint()
+
+
+func _update_elemental_statuses(delta: float) -> void:
+	var status_changed: bool = false
+	if _shock_stun_timer > 0.0:
+		_shock_stun_timer = maxf(0.0, _shock_stun_timer - delta)
+		if _shock_stun_timer <= 0.0:
+			status_changed = true
+
+	if _cryo_timer > 0.0:
+		_cryo_timer = maxf(0.0, _cryo_timer - delta)
+		if _cryo_timer <= 0.0:
+			_cryo_slow_factor = 0.0
+			status_changed = true
+
+	if _burn_timer > 0.0:
+		_burn_timer = maxf(0.0, _burn_timer - delta)
+		_burn_tick_accum += delta
+		if _burn_tick_accum >= 0.45:
+			var tick_dmg: float = _burn_dps * _burn_tick_accum
+			_burn_tick_accum = 0.0
+			var res: Dictionary = receive_damage(tick_dmg, 1.0, false, global_position + Vector3(0.0, 1.0, 0.0), Vector3.UP)
+			if bool(res.get("is_kill", false)):
+				var eco: Node = get_node_or_null("/root/EconomyManager")
+				if eco != null and eco.has_method("award_body_kill"):
+					eco.call("award_body_kill")
+				return
+		if _burn_timer <= 0.0:
+			_burn_dps = 0.0
+			_burn_tick_accum = 0.0
+			status_changed = true
+
+	if status_changed and _hit_flash_timer <= 0.0:
+		_refresh_status_tint()
+
+
+func _refresh_status_tint() -> void:
+	if _hit_flash_timer > 0.0:
+		return
+	if _shock_stun_timer > 0.0:
+		for mat in _flashable_materials:
+			mat.emission_enabled = true
+			mat.emission = Color(0.24, 0.86, 1.0)
+			mat.emission_energy_multiplier = 1.65
+	elif _burn_timer > 0.0:
+		for mat in _flashable_materials:
+			mat.emission_enabled = true
+			mat.emission = Color(1.0, 0.36, 0.08)
+			mat.emission_energy_multiplier = 1.35
+	elif _cryo_timer > 0.0:
+		for mat in _flashable_materials:
+			mat.emission_enabled = true
+			mat.emission = Color(0.32, 0.78, 1.0)
+			mat.emission_energy_multiplier = 0.95
+	else:
 		for mat in _flashable_materials:
 			mat.emission_enabled = false
 			mat.emission_energy_multiplier = 0.0

@@ -1,0 +1,216 @@
+class_name WallBuy
+extends Node3D
+
+## Milestone 4 Interactive Chalk-Outline Wall Buy Prop.
+## Mounted flush on zone wall surfaces; displays a glowing chalk weapon silhouette,
+## weapon name, and cost. Initial purchase equips the weapon; subsequent interactions
+## act as an ammo refill at roughly half the original weapon cost.
+
+signal weapon_purchased(weapon_id: StringName, cost: int, is_ammo_refill: bool)
+signal purchase_denied(weapon_id: StringName, reason: String)
+signal prompt_updated(prompt_text: String)
+
+@export var weapon_id: StringName = &"m1_garand"
+@export var weapon_cost: int = 500
+@export var ammo_cost: int = 250
+@export var interact_radius: float = 3.0
+
+var _visual_root: Node3D
+var _silhouette_holder: Node3D
+var _title_label: Label3D
+var _cost_label: Label3D
+var _glow_light: OmniLight3D
+var _flash_timer: float = 0.0
+var _pulse_time: float = 0.0
+var _built_weapon_id: StringName = &""
+
+
+func _ready() -> void:
+	add_to_group(&"wall_buys")
+	if ammo_cost <= 0:
+		ammo_cost = maxi(100, int(round(float(weapon_cost) * 0.5)))
+	_rebuild_visuals()
+
+
+func configure(target_weapon_id: StringName, custom_weapon_cost: int = -1, custom_ammo_cost: int = -1) -> void:
+	weapon_id = target_weapon_id
+	weapon_cost = custom_weapon_cost if custom_weapon_cost > 0 else WeaponCatalog.get_wall_cost(target_weapon_id)
+	ammo_cost = custom_ammo_cost if custom_ammo_cost > 0 else WeaponCatalog.get_ammo_cost(target_weapon_id)
+	if is_inside_tree():
+		_rebuild_visuals()
+
+
+func _process(delta: float) -> void:
+	_pulse_time += delta
+	if _glow_light != null and is_instance_valid(_glow_light):
+		if _flash_timer > 0.0:
+			_flash_timer = maxf(0.0, _flash_timer - delta)
+			_glow_light.light_energy = lerpf(1.4, 4.2, _flash_timer / 0.45)
+		else:
+			_glow_light.light_energy = 1.15 + 0.28 * sin(_pulse_time * 2.6)
+			_glow_light.light_color = Color(0.76, 0.92, 1.0)
+
+
+func is_player_in_range(player_pos: Vector3) -> bool:
+	var flat_dist: float = Vector2(player_pos.x - global_position.x, player_pos.z - global_position.z).length()
+	return flat_dist <= interact_radius and absf(player_pos.y - global_position.y) < 2.6
+
+
+func get_weapon_display_name() -> String:
+	return WeaponCatalog.get_weapon_name(weapon_id)
+
+
+func get_interaction_prompt(player: PlayerController) -> String:
+	var wname: String = get_weapon_display_name()
+	var prompt: String = ""
+	if player != null and player.has_weapon(weapon_id):
+		var owned: WeaponBase = player.get_weapon_by_id(weapon_id)
+		if owned != null and owned.is_ammo_full():
+			prompt = "%s — AMMO FULL" % wname
+		else:
+			prompt = "Hold [F] to buy %s Ammo [Cost: %d]" % [wname, ammo_cost]
+	else:
+		prompt = "Hold [F] to buy %s [Cost: %d]" % [wname, weapon_cost]
+	prompt_updated.emit(prompt)
+	return prompt
+
+
+func interact(player: PlayerController) -> Dictionary:
+	if player == null or not is_instance_valid(player):
+		return {"success": false, "reason": "NO_PLAYER"}
+
+	var wname: String = get_weapon_display_name()
+	var eco: Node = get_node_or_null("/root/EconomyManager")
+	if eco == null:
+		return {"success": false, "reason": "NO_ECONOMY"}
+
+	# Subsequent interaction when player already owns this weapon -> half-cost ammo refill
+	if player.has_weapon(weapon_id):
+		var owned: WeaponBase = player.get_weapon_by_id(weapon_id)
+		if owned != null and owned.is_ammo_full():
+			AudioManager.play_ui_error()
+			purchase_denied.emit(weapon_id, "AMMO_FULL")
+			return {"success": false, "reason": "AMMO_FULL", "weapon_name": wname}
+
+		if not bool(eco.call("spend_points", ammo_cost, "%s Ammo" % wname)):
+			AudioManager.play_ui_error()
+			purchase_denied.emit(weapon_id, "INSUFFICIENT_POINTS")
+			return {"success": false, "reason": "INSUFFICIENT_POINTS", "cost": ammo_cost, "weapon_name": wname}
+
+		player.refill_weapon_by_id(weapon_id)
+		AudioManager.play_ammo_pickup()
+		_trigger_flash(Color(0.36, 1.0, 0.56))
+		weapon_purchased.emit(weapon_id, ammo_cost, true)
+		return {
+			"success": true,
+			"mode": "ammo",
+			"weapon_id": weapon_id,
+			"weapon_name": wname,
+			"cost": ammo_cost,
+		}
+
+	# Initial purchase -> deduct points and equip weapon
+	if not bool(eco.call("spend_points", weapon_cost, wname)):
+		AudioManager.play_ui_error()
+		purchase_denied.emit(weapon_id, "INSUFFICIENT_POINTS")
+		return {"success": false, "reason": "INSUFFICIENT_POINTS", "cost": weapon_cost, "weapon_name": wname}
+
+	var new_weapon: WeaponBase = WeaponCatalog.create_weapon(weapon_id)
+	player.give_weapon(new_weapon, true)
+	AudioManager.play_wall_buy()
+	_trigger_flash(Color(1.0, 0.84, 0.28))
+	weapon_purchased.emit(weapon_id, weapon_cost, false)
+	return {
+		"success": true,
+		"mode": "weapon",
+		"weapon_id": weapon_id,
+		"weapon_name": wname,
+		"cost": weapon_cost,
+	}
+
+
+func _trigger_flash(color: Color) -> void:
+	_flash_timer = 0.45
+	if _glow_light != null and is_instance_valid(_glow_light):
+		_glow_light.light_color = color
+		_glow_light.light_energy = 4.2
+
+
+func _rebuild_visuals() -> void:
+	if _visual_root != null and is_instance_valid(_visual_root) and _built_weapon_id == weapon_id:
+		_refresh_labels()
+		return
+
+	if _visual_root != null and is_instance_valid(_visual_root):
+		_visual_root.queue_free()
+
+	_built_weapon_id = weapon_id
+	_visual_root = Node3D.new()
+	_visual_root.name = "WallBuyVisuals"
+	add_child(_visual_root)
+
+	# Dark chalk-slate smudge backing plate mounted slightly proud of wall (+Z faces street)
+	var mat_backing := MeshBuilder.create_flat_material(Color(0.08, 0.10, 0.13), 0.96, 0.02)
+	MeshBuilder.add_mesh_part(
+		_visual_root, "ChalkSlateBacking",
+		MeshBuilder.create_faceted_box(Vector3(1.75, 0.92, 0.03)),
+		mat_backing, Vector3(0.0, 0.0, 0.015), Vector3.ZERO, false
+	)
+
+	# Glowing white-cyan chalk border ticks (top/bottom/corners)
+	var mat_chalk := MeshBuilder.create_flat_material(
+		Color(0.86, 0.95, 1.0), 0.3, 0.0, Color(0.76, 0.92, 1.0), 2.1
+	)
+	MeshBuilder.add_mesh_part(_visual_root, "BorderTop", MeshBuilder.create_faceted_box(Vector3(1.68, 0.024, 0.022)), mat_chalk, Vector3(0.0, 0.43, 0.032), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_visual_root, "BorderBottom", MeshBuilder.create_faceted_box(Vector3(1.68, 0.024, 0.022)), mat_chalk, Vector3(0.0, -0.43, 0.032), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_visual_root, "BorderLeft", MeshBuilder.create_faceted_box(Vector3(0.024, 0.88, 0.022)), mat_chalk, Vector3(-0.83, 0.0, 0.032), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_visual_root, "BorderRight", MeshBuilder.create_faceted_box(Vector3(0.024, 0.88, 0.022)), mat_chalk, Vector3(0.83, 0.0, 0.032), Vector3.ZERO, false)
+
+	# Glowing flattened 3D weapon chalk silhouette
+	_silhouette_holder = Node3D.new()
+	_silhouette_holder.name = "SilhouetteHolder"
+	_silhouette_holder.position = Vector3(0.0, 0.03, 0.055)
+	_visual_root.add_child(_silhouette_holder)
+	var silhouette: Node3D = WeaponCatalog.build_chalk_silhouette(weapon_id)
+	_silhouette_holder.add_child(silhouette)
+
+	# Floating 3D chalk text for Weapon Name & Cost
+	_title_label = Label3D.new()
+	_title_label.name = "WeaponTitleLabel"
+	_title_label.position = Vector3(0.0, 0.54, 0.06)
+	_title_label.pixel_size = 0.0055
+	_title_label.font_size = 40
+	_title_label.outline_size = 10
+	_title_label.modulate = Color(0.92, 0.97, 1.0)
+	_title_label.outline_modulate = Color(0.04, 0.06, 0.10)
+	_visual_root.add_child(_title_label)
+
+	_cost_label = Label3D.new()
+	_cost_label.name = "WeaponCostLabel"
+	_cost_label.position = Vector3(0.0, -0.54, 0.06)
+	_cost_label.pixel_size = 0.0048
+	_cost_label.font_size = 34
+	_cost_label.outline_size = 9
+	_cost_label.modulate = Color(1.0, 0.86, 0.34)
+	_cost_label.outline_modulate = Color(0.04, 0.06, 0.10)
+	_visual_root.add_child(_cost_label)
+
+	_refresh_labels()
+
+	# Soft cool chalk illumination so wall buys pop out along dark alleys & streets
+	_glow_light = OmniLight3D.new()
+	_glow_light.name = "ChalkGlow"
+	_glow_light.position = Vector3(0.0, 0.0, 0.55)
+	_glow_light.light_color = Color(0.76, 0.92, 1.0)
+	_glow_light.light_energy = 1.25
+	_glow_light.omni_range = 5.5
+	_glow_light.omni_attenuation = 1.5
+	_glow_light.shadow_enabled = false
+	_visual_root.add_child(_glow_light)
+
+
+func _refresh_labels() -> void:
+	if _title_label != null:
+		_title_label.text = get_weapon_display_name().to_upper()
+	if _cost_label != null:
+		_cost_label.text = "%d PTS   |   AMMO %d PTS" % [weapon_cost, ammo_cost]

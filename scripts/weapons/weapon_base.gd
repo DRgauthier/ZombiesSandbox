@@ -1,17 +1,23 @@
 class_name WeaponBase
 extends Node3D
 
-## Extensible base weapon class for Milestone 1 and future milestones
-## (wall buys, mystery box weapons, Pack-a-Punch stat multipliers, weapon swapping).
+## Extensible base weapon class for Milestones 1-4:
+## Hitscan ballistic, multi-pellet shotgun, Wonder Weapon splash/chain,
+## Meta-Upgrade scaling, Pack-a-Punch stat/camo/muzzle-flash transformations,
+## and Re-Pack Elemental Ammo Modifications (Fire/Burn, Shock/Stun, Cryo/Slow).
 
 signal ammo_changed(mag_ammo: int, reserve_ammo: int)
 signal reload_state_changed(is_reloading: bool, progress: float)
 signal fired(recoil_pitch: float, recoil_yaw: float, spread_kick: float)
 signal hit_confirmed(is_headshot: bool, is_kill: bool, damage: float)
+signal upgraded_changed(pap_tier: int, elemental_mod: StringName)
+
+const ELEMENTAL_MODS: Array[StringName] = [&"fire", &"shock", &"cryo"]
 
 # Weapon configuration (overridden by subclasses)
 var weapon_id: StringName = &"base_weapon"
 var display_name: String = "WEAPON"
+var pap_display_name: String = "UPGRADED WEAPON"
 var damage: float = 30.0
 var fire_rate: float = 5.0 # Shots per second
 var automatic: bool = false
@@ -25,8 +31,14 @@ var camera_recoil_pitch_deg: float = 1.65
 var camera_recoil_yaw_deg: float = 0.45
 var hip_spread_rad: float = 0.008
 var move_spread_rad: float = 0.018
+var pellets_per_shot: int = 1
+var pellet_spread_rad: float = 0.0
+var splash_radius: float = 0.0
+var chain_targets: int = 0
+var is_wonder_weapon: bool = false
 var tracer_color: Color = Color(1.0, 0.88, 0.55)
 var pack_a_punch_tier: int = 0
+var elemental_mod: StringName = &""
 
 # Runtime state
 var current_mag: int = 12
@@ -39,8 +51,13 @@ var _dry_fire_cooldown: float = 0.0
 var _muzzle_flash_timer: float = 0.0
 var _rng := RandomNumberGenerator.new()
 
+var _base_damage: float = -1.0
+var _base_magazine_size: int = -1
 var _base_max_reserve: int = -1
 var _base_reload_time: float = -1.0
+var _base_display_name: String = ""
+var _viewmodel_built: bool = false
+var _ammo_initialized: bool = false
 
 # Viewmodel recoil spring state
 var recoil_offset_z: float = 0.0
@@ -55,25 +72,142 @@ var _muzzle_light: OmniLight3D
 func _ready() -> void:
 	_rng.randomize()
 	_capture_base_stats()
-	current_mag = magazine_size
-	current_reserve = max_reserve_ammo
-	_build_viewmodel()
+	if not _ammo_initialized:
+		current_mag = magazine_size
+		current_reserve = max_reserve_ammo
+		_ammo_initialized = true
+	if not _viewmodel_built:
+		_build_viewmodel()
+		_viewmodel_built = true
+	if pack_a_punch_tier > 0:
+		_apply_pap_visual_makeover()
 	_set_muzzle_flash_visible(false)
 	ammo_changed.emit(current_mag, current_reserve)
 
 
 func _capture_base_stats() -> void:
+	if _base_damage < 0.0:
+		_base_damage = damage
+	if _base_magazine_size < 0:
+		_base_magazine_size = magazine_size
 	if _base_max_reserve < 0:
 		_base_max_reserve = max_reserve_ammo
 	if _base_reload_time < 0.0:
 		_base_reload_time = reload_time
+	if _base_display_name.is_empty():
+		_base_display_name = display_name
 
 
 func apply_meta_upgrades(reserve_multiplier: float, reload_speed_bonus: float) -> void:
 	_capture_base_stats()
-	max_reserve_ammo = maxi(magazine_size, int(round(float(_base_max_reserve) * maxf(reserve_multiplier, 1.0))))
-	reload_time = maxf(0.35, _base_reload_time / (1.0 + maxf(reload_speed_bonus, 0.0)))
+	var pap_reserve_mult: float = 1.75 if pack_a_punch_tier > 0 else 1.0
+	var pap_reload_mult: float = 0.85 if pack_a_punch_tier > 0 else 1.0
+	max_reserve_ammo = maxi(magazine_size, int(round(float(_base_max_reserve) * maxf(reserve_multiplier, 1.0) * pap_reserve_mult)))
+	reload_time = maxf(0.35, (_base_reload_time / (1.0 + maxf(reload_speed_bonus, 0.0))) * pap_reload_mult)
 	reset_ammo()
+
+
+func apply_pack_a_punch() -> bool:
+	_capture_base_stats()
+	if pack_a_punch_tier >= 1:
+		return false
+
+	pack_a_punch_tier = 1
+	damage = round(_base_damage * 2.0)
+	magazine_size = maxi(_base_magazine_size + 4, int(ceil(float(_base_magazine_size) * 1.65)))
+	max_reserve_ammo = maxi(magazine_size * 4, int(ceil(float(max_reserve_ammo) * 1.75)))
+	reload_time = maxf(0.38, reload_time * 0.85)
+	if splash_radius > 0.0:
+		splash_radius += 0.85
+	if chain_targets > 0:
+		chain_targets += 2
+
+	display_name = pap_display_name if not pap_display_name.is_empty() else ("%s MK.II" % _base_display_name)
+	tracer_color = _get_upgraded_accent_color()
+
+	is_reloading = false
+	_reload_timer = 0.0
+	current_mag = magazine_size
+	current_reserve = max_reserve_ammo
+	_ammo_initialized = true
+
+	if _viewmodel_built:
+		_apply_pap_visual_makeover()
+
+	reload_state_changed.emit(false, 0.0)
+	ammo_changed.emit(current_mag, current_reserve)
+	upgraded_changed.emit(pack_a_punch_tier, elemental_mod)
+	return true
+
+
+func apply_elemental_repack(forced_element: StringName = &"") -> StringName:
+	_capture_base_stats()
+	if pack_a_punch_tier < 1:
+		apply_pack_a_punch()
+
+	var chosen: StringName = forced_element
+	if chosen == &"" or not ELEMENTAL_MODS.has(chosen):
+		var candidates: Array[StringName] = []
+		for elem in ELEMENTAL_MODS:
+			if elem != elemental_mod:
+				candidates.append(elem)
+		if candidates.is_empty():
+			candidates = ELEMENTAL_MODS.duplicate()
+		chosen = candidates[_rng.randi() % candidates.size()]
+
+	elemental_mod = chosen
+	pack_a_punch_tier = maxi(pack_a_punch_tier + 1, 2)
+	tracer_color = _get_upgraded_accent_color()
+
+	is_reloading = false
+	_reload_timer = 0.0
+	current_mag = magazine_size
+	current_reserve = max_reserve_ammo
+	_ammo_initialized = true
+
+	if _viewmodel_built:
+		_apply_pap_visual_makeover()
+
+	reload_state_changed.emit(false, 0.0)
+	ammo_changed.emit(current_mag, current_reserve)
+	upgraded_changed.emit(pack_a_punch_tier, elemental_mod)
+	return elemental_mod
+
+
+func get_hud_display_name() -> String:
+	if elemental_mod == &"":
+		return display_name
+	return "%s [%s]" % [display_name, get_elemental_label(elemental_mod)]
+
+
+static func get_elemental_label(elem: StringName) -> String:
+	match elem:
+		&"fire":
+			return "FIRE"
+		&"shock":
+			return "SHOCK"
+		&"cryo":
+			return "CRYO"
+		_:
+			return ""
+
+
+static func get_elemental_color(elem: StringName) -> Color:
+	match elem:
+		&"fire":
+			return Color(1.0, 0.44, 0.12)
+		&"shock":
+			return Color(0.26, 0.90, 1.0)
+		&"cryo":
+			return Color(0.56, 0.88, 1.0)
+		_:
+			return Color(0.96, 0.34, 0.94)
+
+
+func _get_upgraded_accent_color() -> Color:
+	if elemental_mod != &"":
+		return get_elemental_color(elemental_mod)
+	return Color(1.0, 0.28, 0.92)
 
 
 func _process(delta: float) -> void:
@@ -102,14 +236,41 @@ func _process(delta: float) -> void:
 		_update_idle_visual(delta)
 
 
+func cancel_reload() -> void:
+	if not is_reloading:
+		return
+	is_reloading = false
+	_reload_timer = 0.0
+	_update_reload_visual(0.0)
+	reload_state_changed.emit(false, 0.0)
+
+
 func reset_ammo() -> void:
 	is_reloading = false
 	_reload_timer = 0.0
 	_fire_cooldown = 0.0
 	current_mag = magazine_size
 	current_reserve = max_reserve_ammo
+	_ammo_initialized = true
 	reload_state_changed.emit(false, 0.0)
 	ammo_changed.emit(current_mag, current_reserve)
+
+
+func is_ammo_full() -> bool:
+	return current_mag >= magazine_size and current_reserve >= max_reserve_ammo
+
+
+func refill_full_ammo() -> bool:
+	if is_ammo_full():
+		return false
+	is_reloading = false
+	_reload_timer = 0.0
+	current_mag = magazine_size
+	current_reserve = max_reserve_ammo
+	_ammo_initialized = true
+	reload_state_changed.emit(false, 0.0)
+	ammo_changed.emit(current_mag, current_reserve)
+	return true
 
 
 func add_reserve_ammo(amount: int) -> void:
@@ -158,9 +319,11 @@ func try_fire(camera: Camera3D, move_factor: float) -> bool:
 	# Muzzle flash & SFX
 	_trigger_muzzle_flash()
 	_play_fire_sfx()
+	if pack_a_punch_tier > 0:
+		AudioManager.play_pap_layer()
 	_on_weapon_fired()
 
-	# Raycast hit detection + tracer
+	# Raycast hit detection + tracer (+ shotgun pellets / Wonder Weapon splash & chain / Elemental AAT)
 	_perform_hitscan(camera, move_factor)
 
 	var pitch_kick: float = deg_to_rad(camera_recoil_pitch_deg * _rng.randf_range(0.88, 1.15))
@@ -198,46 +361,252 @@ func _perform_hitscan(camera: Camera3D, move_factor: float) -> void:
 	var forward: Vector3 = -camera.global_transform.basis.z
 	var right: Vector3 = camera.global_transform.basis.x
 	var up: Vector3 = camera.global_transform.basis.y
-
-	var spread: float = hip_spread_rad + move_spread_rad * clampf(move_factor, 0.0, 1.5)
-	var spread_x: float = _rng.randf_range(-spread, spread)
-	var spread_y: float = _rng.randf_range(-spread, spread)
-	var shot_dir: Vector3 = (forward + right * spread_x + up * spread_y).normalized()
-	var end_point: Vector3 = origin + shot_dir * range_meters
-
-	var query := PhysicsRayQueryParameters3D.create(origin, end_point)
-	query.collision_mask = 1 | 8 # World (1) + EnemyHitbox (4 -> bit 8)
-	query.collide_with_bodies = true
-	query.collide_with_areas = true
-
-	var hit: Dictionary = space_state.intersect_ray(query)
-	var tracer_end: Vector3 = end_point
-
-	if not hit.is_empty():
-		var hit_pos: Vector3 = hit["position"]
-		var hit_normal: Vector3 = hit["normal"]
-		var collider: Object = hit["collider"]
-		tracer_end = hit_pos
-
-		if collider is ZombieHitbox:
-			var hitbox := collider as ZombieHitbox
-			var result: Dictionary = hitbox.apply_hit(damage, hit_pos, hit_normal)
-			if result.get("hit", false):
-				var is_head: bool = result.get("is_headshot", false)
-				var is_kill: bool = result.get("is_kill", false)
-				var dealt: float = result.get("damage", damage)
-				if is_head:
-					AudioManager.play_headshot_ping()
-				else:
-					AudioManager.play_hitmarker()
-				_spawn_impact_burst(hit_pos, Color(1.0, 0.72, 0.20) if is_head else Color(0.88, 0.22, 0.16), 0.14 if is_head else 0.10)
-				hit_confirmed.emit(is_head, is_kill, dealt)
-		else:
-			# World / cover impact spark
-			_spawn_impact_burst(hit_pos + hit_normal * 0.02, Color(1.0, 0.85, 0.48), 0.09)
-
 	var tracer_start: Vector3 = _muzzle_point.global_position if _muzzle_point != null else (origin + forward * 0.45 - up * 0.12 + right * 0.14)
-	_spawn_tracer(tracer_start, tracer_end)
+
+	var pellets: int = maxi(pellets_per_shot, 1)
+	var base_spread: float = hip_spread_rad + move_spread_rad * clampf(move_factor, 0.0, 1.5)
+	var per_pellet_dmg: float = damage / float(pellets) if pellets > 1 else damage
+
+	# Aggregate per-zombie outcomes across pellets so a shotgun blast awards accurate hit/kill points
+	var hit_zombies: Dictionary = {} # ZombieEnemy -> { "is_head": bool, "is_kill": bool, "damage": float, "pos": Vector3 }
+
+	for _p in range(pellets):
+		var total_spread: float = base_spread + pellet_spread_rad
+		var spread_x: float = _rng.randf_range(-total_spread, total_spread)
+		var spread_y: float = _rng.randf_range(-total_spread, total_spread)
+		var shot_dir: Vector3 = (forward + right * spread_x + up * spread_y).normalized()
+		var end_point: Vector3 = origin + shot_dir * range_meters
+
+		var query := PhysicsRayQueryParameters3D.create(origin, end_point)
+		query.collision_mask = 1 | 8 # World (1) + EnemyHitbox (4 -> bit 8)
+		query.collide_with_bodies = true
+		query.collide_with_areas = true
+
+		var hit: Dictionary = space_state.intersect_ray(query)
+		var tracer_end: Vector3 = end_point
+
+		if not hit.is_empty():
+			var hit_pos: Vector3 = hit["position"]
+			var hit_normal: Vector3 = hit["normal"]
+			var collider: Object = hit["collider"]
+			tracer_end = hit_pos
+
+			if collider is ZombieHitbox:
+				var hitbox := collider as ZombieHitbox
+				var z_node: Node3D = hitbox.owner_zombie
+				var result: Dictionary = hitbox.apply_hit(per_pellet_dmg, hit_pos, hit_normal)
+				if result.get("hit", false):
+					var is_head: bool = result.get("is_headshot", false)
+					var is_kill: bool = result.get("is_kill", false)
+					var dealt: float = result.get("damage", per_pellet_dmg)
+					_spawn_impact_burst(hit_pos, Color(1.0, 0.72, 0.20) if is_head else Color(0.88, 0.22, 0.16), 0.14 if is_head else 0.10)
+
+					if z_node != null:
+						if not hit_zombies.has(z_node):
+							hit_zombies[z_node] = {"is_head": is_head, "is_kill": is_kill, "damage": dealt, "pos": hit_pos}
+						else:
+							var entry: Dictionary = hit_zombies[z_node]
+							entry["is_head"] = bool(entry["is_head"]) or is_head
+							entry["is_kill"] = bool(entry["is_kill"]) or is_kill
+							entry["damage"] = float(entry["damage"]) + dealt
+							entry["pos"] = hit_pos
+
+					if splash_radius > 0.0:
+						_apply_splash_damage(hit_pos, z_node)
+					if chain_targets > 0 and z_node is ZombieEnemy:
+						_apply_chain_lightning(z_node as ZombieEnemy, hit_pos, chain_targets, damage * 0.75)
+			else:
+				_spawn_impact_burst(hit_pos + hit_normal * 0.02, tracer_color if is_wonder_weapon else Color(1.0, 0.85, 0.48), 0.18 if splash_radius > 0.0 else 0.09)
+				if splash_radius > 0.0:
+					_apply_splash_damage(hit_pos, null)
+
+		_spawn_tracer(tracer_start, tracer_end)
+
+	# Emit consolidated hit feedback & apply Elemental Ammo modifications
+	var played_head_ping: bool = false
+	var played_hitmarker: bool = false
+	for z_key in hit_zombies.keys():
+		var entry: Dictionary = hit_zombies[z_key]
+		var is_head: bool = bool(entry["is_head"])
+		var is_kill: bool = bool(entry["is_kill"])
+		var dealt: float = float(entry["damage"])
+		var hit_pos: Vector3 = entry["pos"]
+
+		if is_head and not played_head_ping:
+			AudioManager.play_headshot_ping()
+			played_head_ping = true
+		elif not is_head and not played_hitmarker:
+			AudioManager.play_hitmarker()
+			played_hitmarker = true
+
+		hit_confirmed.emit(is_head, is_kill, dealt)
+
+		if elemental_mod != &"" and z_key is ZombieEnemy and is_instance_valid(z_key):
+			_trigger_elemental_effect(z_key as ZombieEnemy, hit_pos)
+
+
+func _trigger_elemental_effect(zombie: ZombieEnemy, hit_pos: Vector3) -> void:
+	if zombie == null or not is_instance_valid(zombie):
+		return
+	var elem_color: Color = get_elemental_color(elemental_mod)
+	_spawn_impact_burst(hit_pos, elem_color, 0.24)
+	AudioManager.play_elemental_proc(elemental_mod, hit_pos)
+
+	match elemental_mod:
+		&"fire":
+			if zombie.is_alive():
+				zombie.apply_burn(maxf(20.0, damage * 0.28), 4.0)
+		&"shock":
+			if zombie.is_alive():
+				zombie.apply_shock(1.8, 0.0)
+			_apply_chain_lightning(zombie, hit_pos, 2, damage * 0.35)
+		&"cryo":
+			if zombie.is_alive():
+				zombie.apply_cryo(0.55, 4.5)
+
+
+func _apply_splash_damage(blast_pos: Vector3, exclude_zombie: Node3D) -> void:
+	_spawn_impact_burst(blast_pos, tracer_color, splash_radius * 0.38)
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return
+	for node in tree.get_nodes_in_group(&"zombies"):
+		if not is_instance_valid(node) or not (node is ZombieEnemy) or node == exclude_zombie:
+			continue
+		var z := node as ZombieEnemy
+		if not z.is_alive():
+			continue
+		var z_center: Vector3 = z.global_position + Vector3(0.0, 0.9, 0.0)
+		var dist: float = blast_pos.distance_to(z_center)
+		if dist <= splash_radius:
+			var falloff: float = lerpf(0.85, 0.35, clampf(dist / maxf(splash_radius, 0.1), 0.0, 1.0))
+			var res: Dictionary = z.receive_damage(damage * falloff, 1.0, false, blast_pos, (blast_pos - z_center).normalized())
+			if res.get("hit", false):
+				hit_confirmed.emit(false, bool(res.get("is_kill", false)), float(res.get("damage", 0.0)))
+
+
+func _apply_chain_lightning(source_zombie: ZombieEnemy, origin_pos: Vector3, max_hops: int, arc_dmg: float) -> void:
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return
+	var candidates: Array[ZombieEnemy] = []
+	for node in tree.get_nodes_in_group(&"zombies"):
+		if not is_instance_valid(node) or not (node is ZombieEnemy) or node == source_zombie:
+			continue
+		var z := node as ZombieEnemy
+		if not z.is_alive():
+			continue
+		if z.global_position.distance_to(origin_pos) <= 5.2:
+			candidates.append(z)
+
+	candidates.sort_custom(func(a: ZombieEnemy, b: ZombieEnemy) -> bool:
+		return a.global_position.distance_to(origin_pos) < b.global_position.distance_to(origin_pos)
+	)
+
+	var prev_pos: Vector3 = origin_pos
+	var hops: int = mini(max_hops, candidates.size())
+	for i in range(hops):
+		var target_z: ZombieEnemy = candidates[i]
+		var target_pos: Vector3 = target_z.global_position + Vector3(0.0, 1.15, 0.0)
+		_spawn_arc_beam(prev_pos, target_pos, Color(0.28, 0.94, 1.0))
+		target_z.apply_shock(1.5, 0.0)
+		var res: Dictionary = target_z.receive_damage(arc_dmg, 1.0, false, target_pos, Vector3.UP)
+		if res.get("hit", false):
+			hit_confirmed.emit(false, bool(res.get("is_kill", false)), float(res.get("damage", 0.0)))
+		prev_pos = target_pos
+
+
+func _spawn_arc_beam(start_pos: Vector3, end_pos: Vector3, color: Color) -> void:
+	var scene_root: Node = get_tree().current_scene
+	if scene_root == null:
+		return
+	var delta_vec: Vector3 = end_pos - start_pos
+	var dist: float = delta_vec.length()
+	if dist < 0.08:
+		return
+	var beam := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(0.045, 0.045, dist)
+	beam.mesh = box
+	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := MeshBuilder.create_unshaded_material(color, 0.95)
+	beam.material_override = mat
+	scene_root.add_child(beam)
+	var dir: Vector3 = delta_vec.normalized()
+	var up_ref: Vector3 = Vector3.UP if absf(dir.dot(Vector3.UP)) < 0.98 else Vector3.RIGHT
+	beam.global_position = (start_pos + end_pos) * 0.5
+	beam.look_at(end_pos, up_ref)
+
+	var tween: Tween = beam.create_tween()
+	tween.tween_property(mat, "albedo_color:a", 0.0, 0.18)
+	tween.tween_callback(beam.queue_free)
+
+
+func _apply_pap_visual_makeover() -> void:
+	var accent: Color = _get_upgraded_accent_color()
+	var camo_mat: ShaderMaterial = _create_pap_camo_material(accent)
+	_apply_camo_recursive(self, camo_mat)
+
+	# Shift muzzle flash color & muzzle light to upgraded neon hue
+	if _muzzle_flash_mesh != null:
+		var mat_outer := MeshBuilder.create_unshaded_material(accent, 0.95)
+		var mat_core := MeshBuilder.create_unshaded_material(accent.lightened(0.65), 0.98)
+		for child in _muzzle_flash_mesh.get_children():
+			if child is MeshInstance3D:
+				var mi := child as MeshInstance3D
+				mi.material_override = mat_core if mi.name == "Core" else mat_outer
+	if _muzzle_light != null:
+		_muzzle_light.light_color = accent
+		_muzzle_light.light_energy = maxf(_muzzle_light.light_energy, 4.8)
+
+
+func _apply_camo_recursive(node: Node, camo_mat: ShaderMaterial) -> void:
+	for child in node.get_children():
+		if child == _muzzle_flash_mesh or child == _muzzle_light:
+			continue
+		if child is MeshInstance3D:
+			var mi := child as MeshInstance3D
+			var lname: String = mi.name.to_lower()
+			# Preserve glowing sight dots and grip accents while coating receivers/slides/barrels/frames
+			if not ("dot" in lname or "grip" in lname or "sight" in lname or "trigger" in lname or "wood" in lname):
+				mi.material_override = camo_mat
+		_apply_camo_recursive(child, camo_mat)
+
+
+static func _create_pap_camo_material(accent: Color) -> ShaderMaterial:
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode diffuse_lambert, specular_schlick_ggx;
+
+uniform vec4 base_tint : source_color = vec4(0.14, 0.11, 0.22, 1.0);
+uniform vec4 vein_color : source_color = vec4(1.0, 0.24, 0.92, 1.0);
+uniform float pulse_speed = 2.6;
+
+varying vec3 v_local_pos;
+
+void vertex() {
+	v_local_pos = VERTEX;
+}
+
+void fragment() {
+	vec3 p = v_local_pos * 26.0;
+	float wave_a = sin(p.x * 1.4 + p.z * 1.8 + TIME * pulse_speed);
+	float wave_b = cos(p.y * 2.2 - p.z * 1.5 - TIME * (pulse_speed * 0.75));
+	float circuit = abs(wave_a * wave_b);
+	float vein = smoothstep(0.66, 0.92, circuit);
+	float shimmer = 0.72 + 0.28 * sin(TIME * 3.8 + p.z * 0.9);
+	ALBEDO = mix(base_tint.rgb, vein_color.rgb, vein * 0.65);
+	METALLIC = 0.78;
+	ROUGHNESS = 0.26;
+	EMISSION = vein_color.rgb * (vein * 1.9 + 0.18) * shimmer;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	mat.set_shader_parameter("base_tint", Color(0.13, 0.10, 0.20, 1.0))
+	mat.set_shader_parameter("vein_color", accent)
+	return mat
 
 
 func _trigger_muzzle_flash() -> void:
@@ -271,11 +640,12 @@ func _spawn_tracer(start_pos: Vector3, end_pos: Vector3) -> void:
 
 	var tracer := MeshInstance3D.new()
 	var box := BoxMesh.new()
-	box.size = Vector3(0.016, 0.016, beam_length)
+	var thickness: float = 0.036 if (is_wonder_weapon or pack_a_punch_tier > 0) else 0.016
+	box.size = Vector3(thickness, thickness, beam_length)
 	tracer.mesh = box
 	tracer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	var mat := MeshBuilder.create_unshaded_material(tracer_color, 0.88)
+	var mat := MeshBuilder.create_unshaded_material(tracer_color, 0.90)
 	tracer.material_override = mat
 	scene_root.add_child(tracer)
 
@@ -285,7 +655,7 @@ func _spawn_tracer(start_pos: Vector3, end_pos: Vector3) -> void:
 	tracer.look_at(end_pos, up_ref)
 
 	var tween: Tween = tracer.create_tween()
-	tween.tween_property(mat, "albedo_color:a", 0.0, 0.075)
+	tween.tween_property(mat, "albedo_color:a", 0.0, 0.095 if (is_wonder_weapon or pack_a_punch_tier > 0) else 0.075)
 	tween.tween_callback(tracer.queue_free)
 
 
@@ -304,8 +674,8 @@ func _spawn_impact_burst(world_pos: Vector3, color: Color, radius: float) -> voi
 
 	var tween: Tween = spark.create_tween()
 	tween.set_parallel(true)
-	tween.tween_property(spark, "scale", Vector3(2.1, 2.1, 2.1), 0.09)
-	tween.tween_property(mat, "albedo_color:a", 0.0, 0.09)
+	tween.tween_property(spark, "scale", Vector3(2.1, 2.1, 2.1), 0.11)
+	tween.tween_property(mat, "albedo_color:a", 0.0, 0.11)
 	tween.chain().tween_callback(spark.queue_free)
 
 

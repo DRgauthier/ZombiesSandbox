@@ -1,0 +1,19 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/wall_buy.gd" id="1_wall_buy"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_wall_buy"]
+size = Vector3(2.4, 2.0, 2.2)
+
+[node name="WallBuy" type="Node3D"]
+script = ExtResource("1_wall_buy")
+
+[node name="InteractArea" type="Area3D" parent="."]
+collision_layer = 16
+collision_mask = 2
+monitoring = false
+monitorable = true
+
+[node name="InteractShape" type="CollisionShape3D" parent="InteractArea"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.9)
+shape = SubResource("BoxShape3D_wall_buy")
