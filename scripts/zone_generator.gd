@@ -12,6 +12,12 @@ signal beacon_activated()
 signal beacon_progress_changed(progress: float, seconds_left: float)
 signal beacon_completed()
 
+enum BiomeType {
+	OVERGROWN_SUBURB,
+	INDUSTRIAL_HAZARD,
+	MIDNIGHT_DOWNTOWN,
+}
+
 enum TileType {
 	STRAIGHT_STREET,
 	INTERSECTION,
@@ -47,8 +53,27 @@ const DISTRICT_PREFIXES: Array[String] = [
 const DISTRICT_SUFFIXES: Array[String] = [
 	"INDUSTRIAL", "TRANSIT WARD", "MARKET ROW", "DEPOT SECTOR", "FREIGHT DISTRICT", "QUARANTINE BLOCK",
 ]
+const SUBURB_PREFIXES: Array[String] = [
+	"MAPLEWOOD", "OAKRIDGE", "SUNCREST", "CEDAR LANE", "WILLOWBROOK", "BRIARWOOD",
+]
+const SUBURB_SUFFIXES: Array[String] = [
+	"SUBURBS", "ESTATES", "HEIGHTS", "CUL-DE-SAC", "COMMONS",
+]
+const INDUSTRIAL_PREFIXES: Array[String] = [
+	"IRONWORKS", "RUSTBELT", "ASHFALL", "SMELTER", "CINDER", "FOUNDRY",
+]
+const INDUSTRIAL_SUFFIXES: Array[String] = [
+	"HAZARD ZONE", "REFINERY", "DEPOT SECTOR", "FREIGHT YARD", "INDUSTRIAL",
+]
+const DOWNTOWN_PREFIXES: Array[String] = [
+	"MIDNIGHT", "REDLINE", "BLACKWATER", "NORTHGATE", "METRO", "DEADWOOD",
+]
+const DOWNTOWN_SUFFIXES: Array[String] = [
+	"DOWNTOWN", "TRANSIT WARD", "MARKET ROW", "PLAZA BLOCK", "QUARANTINE BLOCK",
+]
 
 var zone_seed: int = 0
+var biome_type: BiomeType = BiomeType.MIDNIGHT_DOWNTOWN
 var district_name: String = "QUARANTINE SECTOR"
 
 # Grid data: [gz][gx] -> Dictionary { "type": TileType, "mask": int, "is_artery": bool }
@@ -103,6 +128,9 @@ var _gate_bars: Array[Node3D] = []
 var _gates_open: bool = false
 var _gate_open_t: float = 0.0
 
+# Milestone 6 animated flickering street lamps & fire barrels
+var _flicker_lights: Array[Dictionary] = []
+
 var _anim_time: float = 0.0
 var _rng := RandomNumberGenerator.new()
 
@@ -134,8 +162,31 @@ var _mat_beacon_cyan: StandardMaterial3D
 var _mat_beacon_green: StandardMaterial3D
 var _mat_crate_glow: StandardMaterial3D
 
+# Milestone 6 biome accent materials
+var _mat_foliage: StandardMaterial3D
+var _mat_foliage_dark: StandardMaterial3D
+var _mat_picket_wood: StandardMaterial3D
+var _mat_barrel_hazard: StandardMaterial3D
+var _mat_fire_core: StandardMaterial3D
+var _mat_fire_tip: StandardMaterial3D
+var _mat_window_lit: StandardMaterial3D
 
-func generate_zone(seed_value: int = -1) -> int:
+
+func _is_headless() -> bool:
+	return DisplayServer.get_name() == "headless"
+
+
+func get_biome_display_name() -> String:
+	match biome_type:
+		BiomeType.OVERGROWN_SUBURB:
+			return "OVERGROWN SUBURB"
+		BiomeType.INDUSTRIAL_HAZARD:
+			return "INDUSTRIAL HAZARD ZONE"
+		_:
+			return "MIDNIGHT DOWNTOWN"
+
+
+func generate_zone(seed_value: int = -1, biome_override: int = -1) -> int:
 	_clear_existing_zone()
 
 	if seed_value < 0:
@@ -146,10 +197,33 @@ func generate_zone(seed_value: int = -1) -> int:
 		zone_seed = seed_value
 
 	_rng.seed = zone_seed
-	district_name = "%s %s" % [
-		DISTRICT_PREFIXES[_rng.randi() % DISTRICT_PREFIXES.size()],
-		DISTRICT_SUFFIXES[_rng.randi() % DISTRICT_SUFFIXES.size()],
-	]
+	if biome_override >= 0 and biome_override <= 2:
+		biome_type = biome_override as BiomeType
+	else:
+		match _rng.randi() % 3:
+			0:
+				biome_type = BiomeType.OVERGROWN_SUBURB
+			1:
+				biome_type = BiomeType.INDUSTRIAL_HAZARD
+			_:
+				biome_type = BiomeType.MIDNIGHT_DOWNTOWN
+
+	match biome_type:
+		BiomeType.OVERGROWN_SUBURB:
+			district_name = "%s %s" % [
+				SUBURB_PREFIXES[_rng.randi() % SUBURB_PREFIXES.size()],
+				SUBURB_SUFFIXES[_rng.randi() % SUBURB_SUFFIXES.size()],
+			]
+		BiomeType.INDUSTRIAL_HAZARD:
+			district_name = "%s %s" % [
+				INDUSTRIAL_PREFIXES[_rng.randi() % INDUSTRIAL_PREFIXES.size()],
+				INDUSTRIAL_SUFFIXES[_rng.randi() % INDUSTRIAL_SUFFIXES.size()],
+			]
+		_:
+			district_name = "%s %s" % [
+				DOWNTOWN_PREFIXES[_rng.randi() % DOWNTOWN_PREFIXES.size()],
+				DOWNTOWN_SUFFIXES[_rng.randi() % DOWNTOWN_SUFFIXES.size()],
+			]
 
 	_init_materials()
 	_build_environment_and_lights()
@@ -199,6 +273,40 @@ func _process(delta: float) -> void:
 			_beacon_light.light_energy = 2.2 + fast_pulse * 3.2
 		else:
 			_beacon_light.light_energy = 3.0
+
+	if not _is_headless() and not _flicker_lights.is_empty():
+		_update_flicker_lights()
+
+
+func _update_flicker_lights() -> void:
+	for entry in _flicker_lights:
+		var mode: String = String(entry.get("mode", "lamp"))
+		var base_e: float = float(entry.get("base_energy", 2.0))
+		var ph: float = float(entry.get("phase", 0.0))
+		var light_node: OmniLight3D = entry.get("light") as OmniLight3D
+		if mode == "fire":
+			var organic: float = 0.78 + 0.16 * sin(_anim_time * 11.5 + ph) + 0.10 * sin(_anim_time * 23.0 + ph * 1.7)
+			if light_node != null and is_instance_valid(light_node):
+				light_node.light_energy = base_e * organic
+			var flame: Node3D = entry.get("flame") as Node3D
+			if flame != null and is_instance_valid(flame):
+				var sy: float = 0.85 + 0.25 * sin(_anim_time * 14.0 + ph)
+				var sxz: float = 0.92 + 0.10 * cos(_anim_time * 18.0 + ph)
+				flame.scale = Vector3(sxz, sy, sxz)
+		else:
+			# Subtle sodium/fluorescent streetlamp stutter
+			var slow_wave: float = sin(_anim_time * 1.9 + ph)
+			var stutter: float = sin(_anim_time * 37.0 + ph * 3.1)
+			var mult: float = 1.0
+			if slow_wave > 0.82 and stutter < -0.25:
+				mult = 0.30
+			elif slow_wave > 0.70:
+				mult = 0.86 + 0.10 * stutter
+			if light_node != null and is_instance_valid(light_node):
+				light_node.light_energy = base_e * mult
+			var bulb: MeshInstance3D = entry.get("bulb") as MeshInstance3D
+			if bulb != null and is_instance_valid(bulb):
+				bulb.visible = mult > 0.42
 
 
 func update_objectives(delta: float, player_pos: Vector3, player_ref: PlayerController = null) -> Dictionary:
@@ -453,7 +561,11 @@ func _clear_existing_zone() -> void:
 	_mystery_box_spawn_points.clear()
 	_pack_a_punch = null
 	_gate_bars.clear()
+	_flicker_lights.clear()
 	_tile_counts.clear()
+	_beacon_light = null
+	_beacon_orb = null
+	_beacon_ring = null
 	_beacon_state = BeaconState.INACTIVE
 	_beacon_charge_elapsed = 0.0
 	_gates_open = false
@@ -461,16 +573,7 @@ func _clear_existing_zone() -> void:
 
 
 func _init_materials() -> void:
-	_mat_asphalt = MeshBuilder.create_flat_material(Color(0.14, 0.15, 0.17), 0.94, 0.03)
-	_mat_road_line = MeshBuilder.create_flat_material(Color(0.76, 0.62, 0.18), 0.88, 0.02)
-	_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.66, 0.68, 0.70), 0.90, 0.02)
-	_mat_sidewalk = MeshBuilder.create_flat_material(Color(0.29, 0.30, 0.31), 0.94, 0.03)
-	_mat_alley_floor = MeshBuilder.create_flat_material(Color(0.19, 0.20, 0.19), 0.96, 0.02)
-	_mat_building_a = MeshBuilder.create_flat_material(Color(0.27, 0.29, 0.33), 0.92, 0.06)
-	_mat_building_b = MeshBuilder.create_flat_material(Color(0.32, 0.27, 0.24), 0.93, 0.04)
-	_mat_building_c = MeshBuilder.create_flat_material(Color(0.22, 0.26, 0.28), 0.86, 0.16)
-	_mat_brick = MeshBuilder.create_flat_material(Color(0.38, 0.23, 0.20), 0.94, 0.03)
-	_mat_corrugated = MeshBuilder.create_flat_material(Color(0.24, 0.28, 0.31), 0.78, 0.30)
+	# Base shared materials
 	_mat_wood_board = MeshBuilder.create_flat_material(Color(0.42, 0.30, 0.19), 0.92, 0.02)
 	_mat_dark_metal = MeshBuilder.create_flat_material(Color(0.13, 0.14, 0.16), 0.66, 0.48)
 	_mat_steel = MeshBuilder.create_flat_material(Color(0.29, 0.34, 0.38), 0.68, 0.42)
@@ -480,15 +583,6 @@ func _init_materials() -> void:
 	_mat_car_rust = MeshBuilder.create_flat_material(Color(0.36, 0.21, 0.16), 0.86, 0.24)
 	_mat_car_char = MeshBuilder.create_flat_material(Color(0.16, 0.17, 0.19), 0.88, 0.20)
 	_mat_window_dark = MeshBuilder.create_flat_material(Color(0.07, 0.09, 0.12), 0.40, 0.25)
-	_mat_lamp_sodium = MeshBuilder.create_flat_material(
-		Color(1.0, 0.82, 0.46), 0.25, 0.0, Color(1.0, 0.72, 0.30), 3.0
-	)
-	_mat_neon_cyan = MeshBuilder.create_flat_material(
-		Color(0.30, 0.92, 0.98), 0.2, 0.0, Color(0.24, 0.88, 1.0), 3.2
-	)
-	_mat_neon_pink = MeshBuilder.create_flat_material(
-		Color(0.98, 0.32, 0.46), 0.2, 0.0, Color(1.0, 0.24, 0.40), 2.8
-	)
 	_mat_beacon_red = MeshBuilder.create_flat_material(
 		Color(0.96, 0.18, 0.14), 0.25, 0.0, Color(1.0, 0.16, 0.10), 3.0
 	)
@@ -502,54 +596,204 @@ func _init_materials() -> void:
 		Color(0.36, 0.96, 0.56), 0.2, 0.0, Color(0.28, 0.92, 0.48), 2.6
 	)
 
+	# Biome-specific accent materials
+	_mat_foliage = MeshBuilder.create_flat_material(Color(0.24, 0.42, 0.19), 0.95, 0.0)
+	_mat_foliage_dark = MeshBuilder.create_flat_material(Color(0.16, 0.29, 0.13), 0.96, 0.0)
+	_mat_picket_wood = MeshBuilder.create_flat_material(Color(0.68, 0.64, 0.56), 0.92, 0.02)
+	_mat_barrel_hazard = MeshBuilder.create_flat_material(Color(0.22, 0.34, 0.20), 0.62, 0.42)
+	_mat_fire_core = MeshBuilder.create_flat_material(
+		Color(1.0, 0.54, 0.12), 0.20, 0.0, Color(1.0, 0.42, 0.08), 3.4
+	)
+	_mat_fire_tip = MeshBuilder.create_flat_material(
+		Color(1.0, 0.86, 0.28), 0.18, 0.0, Color(1.0, 0.72, 0.16), 3.8
+	)
+	_mat_window_lit = MeshBuilder.create_flat_material(
+		Color(0.88, 0.76, 0.46), 0.30, 0.0, Color(0.92, 0.74, 0.38), 1.65
+	)
+
+	# Biome-tailored district palette
+	match biome_type:
+		BiomeType.OVERGROWN_SUBURB:
+			_mat_asphalt = MeshBuilder.create_flat_material(Color(0.22, 0.22, 0.21), 0.96, 0.02)
+			_mat_road_line = MeshBuilder.create_flat_material(Color(0.76, 0.64, 0.26), 0.90, 0.02)
+			_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.72, 0.70, 0.66), 0.92, 0.02)
+			_mat_sidewalk = MeshBuilder.create_flat_material(Color(0.44, 0.42, 0.38), 0.95, 0.02)
+			_mat_alley_floor = MeshBuilder.create_flat_material(Color(0.26, 0.30, 0.22), 0.97, 0.01)
+			_mat_building_a = MeshBuilder.create_flat_material(Color(0.50, 0.46, 0.39), 0.93, 0.02)
+			_mat_building_b = MeshBuilder.create_flat_material(Color(0.38, 0.44, 0.39), 0.93, 0.02)
+			_mat_building_c = MeshBuilder.create_flat_material(Color(0.48, 0.37, 0.31), 0.92, 0.03)
+			_mat_brick = MeshBuilder.create_flat_material(Color(0.48, 0.28, 0.22), 0.94, 0.02)
+			_mat_corrugated = MeshBuilder.create_flat_material(Color(0.34, 0.36, 0.32), 0.84, 0.20)
+			_mat_concrete = MeshBuilder.create_flat_material(Color(0.46, 0.44, 0.40), 0.95, 0.02)
+			_mat_lamp_sodium = MeshBuilder.create_flat_material(
+				Color(1.0, 0.84, 0.50), 0.25, 0.0, Color(1.0, 0.72, 0.32), 2.4
+			)
+			_mat_neon_cyan = MeshBuilder.create_flat_material(
+				Color(0.46, 0.88, 0.78), 0.25, 0.0, Color(0.36, 0.80, 0.70), 2.2
+			)
+			_mat_neon_pink = MeshBuilder.create_flat_material(
+				Color(0.96, 0.52, 0.34), 0.25, 0.0, Color(0.96, 0.42, 0.24), 2.2
+			)
+
+		BiomeType.INDUSTRIAL_HAZARD:
+			_mat_asphalt = MeshBuilder.create_flat_material(Color(0.15, 0.17, 0.16), 0.92, 0.05)
+			_mat_road_line = MeshBuilder.create_flat_material(Color(0.84, 0.68, 0.16), 0.86, 0.04)
+			_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.58, 0.60, 0.54), 0.90, 0.04)
+			_mat_sidewalk = MeshBuilder.create_flat_material(Color(0.28, 0.31, 0.28), 0.93, 0.06)
+			_mat_alley_floor = MeshBuilder.create_flat_material(Color(0.18, 0.22, 0.18), 0.95, 0.04)
+			_mat_building_a = MeshBuilder.create_flat_material(Color(0.27, 0.30, 0.28), 0.86, 0.22)
+			_mat_building_b = MeshBuilder.create_flat_material(Color(0.34, 0.27, 0.22), 0.88, 0.24)
+			_mat_building_c = MeshBuilder.create_flat_material(Color(0.22, 0.27, 0.25), 0.80, 0.30)
+			_mat_brick = MeshBuilder.create_flat_material(Color(0.35, 0.24, 0.19), 0.92, 0.08)
+			_mat_corrugated = MeshBuilder.create_flat_material(Color(0.25, 0.30, 0.27), 0.72, 0.42)
+			_mat_hazard = MeshBuilder.create_flat_material(Color(0.92, 0.68, 0.12), 0.72, 0.08)
+			_mat_lamp_sodium = MeshBuilder.create_flat_material(
+				Color(0.86, 0.96, 0.56), 0.22, 0.0, Color(0.76, 0.92, 0.38), 2.8
+			)
+			_mat_neon_cyan = MeshBuilder.create_flat_material(
+				Color(0.42, 0.96, 0.46), 0.22, 0.0, Color(0.32, 0.92, 0.38), 2.8
+			)
+			_mat_neon_pink = MeshBuilder.create_flat_material(
+				Color(1.0, 0.54, 0.18), 0.22, 0.0, Color(1.0, 0.44, 0.12), 2.8
+			)
+
+		_: # BiomeType.MIDNIGHT_DOWNTOWN
+			_mat_asphalt = MeshBuilder.create_flat_material(Color(0.11, 0.13, 0.16), 0.82, 0.10)
+			_mat_road_line = MeshBuilder.create_flat_material(Color(0.78, 0.64, 0.20), 0.86, 0.04)
+			_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.66, 0.69, 0.74), 0.88, 0.04)
+			_mat_sidewalk = MeshBuilder.create_flat_material(Color(0.24, 0.26, 0.30), 0.90, 0.06)
+			_mat_alley_floor = MeshBuilder.create_flat_material(Color(0.15, 0.17, 0.20), 0.92, 0.06)
+			_mat_building_a = MeshBuilder.create_flat_material(Color(0.21, 0.24, 0.31), 0.88, 0.12)
+			_mat_building_b = MeshBuilder.create_flat_material(Color(0.26, 0.23, 0.26), 0.90, 0.08)
+			_mat_building_c = MeshBuilder.create_flat_material(Color(0.18, 0.22, 0.28), 0.82, 0.20)
+			_mat_brick = MeshBuilder.create_flat_material(Color(0.32, 0.21, 0.22), 0.92, 0.05)
+			_mat_corrugated = MeshBuilder.create_flat_material(Color(0.20, 0.24, 0.29), 0.76, 0.34)
+			_mat_lamp_sodium = MeshBuilder.create_flat_material(
+				Color(1.0, 0.82, 0.46), 0.22, 0.0, Color(1.0, 0.72, 0.30), 3.4
+			)
+			_mat_neon_cyan = MeshBuilder.create_flat_material(
+				Color(0.28, 0.92, 1.0), 0.18, 0.0, Color(0.22, 0.88, 1.0), 3.8
+			)
+			_mat_neon_pink = MeshBuilder.create_flat_material(
+				Color(0.98, 0.30, 0.56), 0.18, 0.0, Color(1.0, 0.22, 0.48), 3.5
+			)
+
 
 func _build_environment_and_lights() -> void:
-	var env := Environment.new()
+	# Consume one deterministic yaw roll before headless early-out so RNG never diverges
+	var light_yaw: float = _rng.randf_range(-45.0, 45.0)
+	if _is_headless():
+		return
 
+	var env := Environment.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.04, 0.06, 0.11)
-	sky_mat.sky_horizon_color = Color(0.14, 0.16, 0.22)
-	sky_mat.ground_bottom_color = Color(0.05, 0.06, 0.08)
-	sky_mat.ground_horizon_color = Color(0.11, 0.13, 0.17)
-	sky_mat.sky_curve = 0.22
+	var sun := DirectionalLight3D.new()
+	sun.name = "DistrictSunMoonLight"
+	sun.shadow_enabled = true
+	sun.shadow_bias = 0.04
+
+	match biome_type:
+		BiomeType.OVERGROWN_SUBURB:
+			# Warm golden late-afternoon / dusk suburban atmosphere
+			sky_mat.sky_top_color = Color(0.18, 0.27, 0.46)
+			sky_mat.sky_horizon_color = Color(0.84, 0.54, 0.32)
+			sky_mat.ground_bottom_color = Color(0.14, 0.12, 0.10)
+			sky_mat.ground_horizon_color = Color(0.46, 0.34, 0.25)
+			sky_mat.sky_curve = 0.28
+
+			env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+			env.ambient_light_color = Color(0.48, 0.41, 0.35)
+			env.ambient_light_energy = 0.86
+
+			env.tonemap_mode = Environment.TONE_MAPPER_ACES
+			env.tonemap_exposure = 1.12
+
+			env.fog_enabled = true
+			env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+			env.fog_light_color = Color(0.56, 0.42, 0.30)
+			env.fog_light_energy = 0.92
+			env.fog_density = 0.0095
+
+			env.glow_enabled = true
+			env.glow_intensity = 0.42
+			env.glow_bloom = 0.14
+			env.glow_hdr_threshold = 1.12
+
+			sun.light_color = Color(1.0, 0.80, 0.54)
+			sun.light_energy = 1.48
+			sun.rotation_degrees = Vector3(-28.0, light_yaw, 0.0)
+
+		BiomeType.INDUSTRIAL_HAZARD:
+			# Cool overcast / toxic-tint industrial smog atmosphere
+			sky_mat.sky_top_color = Color(0.14, 0.19, 0.17)
+			sky_mat.sky_horizon_color = Color(0.32, 0.39, 0.29)
+			sky_mat.ground_bottom_color = Color(0.08, 0.10, 0.09)
+			sky_mat.ground_horizon_color = Color(0.22, 0.26, 0.21)
+			sky_mat.sky_curve = 0.24
+
+			env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+			env.ambient_light_color = Color(0.27, 0.33, 0.27)
+			env.ambient_light_energy = 0.80
+
+			env.tonemap_mode = Environment.TONE_MAPPER_ACES
+			env.tonemap_exposure = 1.06
+
+			env.fog_enabled = true
+			env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+			env.fog_light_color = Color(0.24, 0.31, 0.23)
+			env.fog_light_energy = 0.95
+			env.fog_density = 0.0155
+
+			env.glow_enabled = true
+			env.glow_intensity = 0.46
+			env.glow_bloom = 0.16
+			env.glow_hdr_threshold = 1.08
+
+			sun.light_color = Color(0.78, 0.89, 0.74)
+			sun.light_energy = 1.06
+			sun.rotation_degrees = Vector3(-58.0, light_yaw, 0.0)
+
+		_: # BiomeType.MIDNIGHT_DOWNTOWN
+			# Deep twilight / midnight urban atmosphere with punchy neon accents
+			sky_mat.sky_top_color = Color(0.025, 0.035, 0.085)
+			sky_mat.sky_horizon_color = Color(0.10, 0.12, 0.22)
+			sky_mat.ground_bottom_color = Color(0.04, 0.05, 0.08)
+			sky_mat.ground_horizon_color = Color(0.08, 0.10, 0.16)
+			sky_mat.sky_curve = 0.20
+
+			env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+			env.ambient_light_color = Color(0.20, 0.24, 0.35)
+			env.ambient_light_energy = 0.68
+
+			env.tonemap_mode = Environment.TONE_MAPPER_ACES
+			env.tonemap_exposure = 1.08
+
+			env.fog_enabled = true
+			env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+			env.fog_light_color = Color(0.09, 0.11, 0.19)
+			env.fog_light_energy = 0.88
+			env.fog_density = 0.0145
+
+			env.glow_enabled = true
+			env.glow_intensity = 0.56
+			env.glow_bloom = 0.24
+			env.glow_hdr_threshold = 1.04
+
+			sun.light_color = Color(0.68, 0.78, 1.0)
+			sun.light_energy = 0.96
+			sun.rotation_degrees = Vector3(-52.0, light_yaw, 0.0)
 
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.24, 0.28, 0.36)
-	env.ambient_light_energy = 0.72
-
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.08
-
-	# Atmospheric quarantine haze thickening toward map perimeter
-	env.fog_enabled = true
-	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_light_color = Color(0.12, 0.15, 0.20)
-	env.fog_light_energy = 0.88
-	env.fog_density = 0.014
-
-	env.glow_enabled = true
-	env.glow_intensity = 0.48
-	env.glow_bloom = 0.16
-	env.glow_hdr_threshold = 1.08
-
 	var world_env := WorldEnvironment.new()
 	world_env.name = "ZoneWorldEnvironment"
 	world_env.environment = env
 	add_child(world_env)
 
-	var moon := DirectionalLight3D.new()
-	moon.name = "DistrictMoonLight"
-	moon.light_color = Color(0.76, 0.84, 1.0)
-	moon.light_energy = 1.15
-	moon.shadow_enabled = true
-	moon.shadow_bias = 0.04
-	moon.rotation_degrees = Vector3(-54.0, _rng.randf_range(-45.0, 45.0), 0.0)
-	add_child(moon)
+	add_child(sun)
 
 
 func _generate_grid_layout() -> void:
@@ -949,6 +1193,10 @@ func _build_all_tiles() -> void:
 				TileType.DEAD_END:
 					_build_tile_dead_end(gx, gz, center, mask)
 
+			# Biome-specific decorative props, silhouettes, foliage, and fire barrels (visual-only, navmesh-safe)
+			if not _is_headless():
+				_decorate_tile_for_biome(gx, gz, center, tile_type, mask, is_artery)
+
 			# Register concealed zombie spawn anchors for non-player-spawn tiles
 			if Vector2i(gx, gz) != _player_spawn_cell:
 				_register_tile_spawn_anchors(gx, gz, center, tile_type, mask, is_artery)
@@ -1040,10 +1288,15 @@ func _build_tile_alleyway(gx: int, gz: int, center: Vector3, mask: int) -> void:
 
 	# Moody alley sconce light
 	MeshBuilder.add_mesh_part(vis, "AlleyBulb", MeshBuilder.create_faceted_box(Vector3(0.32, 0.16, 0.32)), _mat_neon_cyan, Vector3(0.0, 4.05, 0.0), Vector3.ZERO, false)
-	if (gx + gz) % 2 == 0:
+	if not _is_headless() and (gx + gz) % 2 == 0:
 		var light := OmniLight3D.new()
 		light.position = Vector3(0.0, 3.7, 0.0)
-		light.light_color = Color(0.55, 0.88, 0.96)
+		if biome_type == BiomeType.INDUSTRIAL_HAZARD:
+			light.light_color = Color(0.54, 0.96, 0.48)
+		elif biome_type == BiomeType.OVERGROWN_SUBURB:
+			light.light_color = Color(1.0, 0.84, 0.56)
+		else:
+			light.light_color = Color(0.55, 0.88, 0.96)
 		light.light_energy = 1.65
 		light.omni_range = 12.0
 		light.omni_attenuation = 1.4
@@ -1124,14 +1377,15 @@ func _build_storefront_facade(gx: int, gz: int, center: Vector3, vis: Node3D, di
 	MeshBuilder.add_mesh_part(facade, "NeonBack", MeshBuilder.create_faceted_box(Vector3(5.6, 0.65, 0.18)), _mat_dark_metal, Vector3(0.0, 4.35, front_z + 0.08))
 	MeshBuilder.add_mesh_part(facade, "NeonTube", MeshBuilder.create_faceted_box(Vector3(4.9, 0.24, 0.10)), neon_mat, Vector3(0.0, 4.35, front_z + 0.20), Vector3(0.0, 0.0, 3.0), false)
 
-	var sign_light := OmniLight3D.new()
-	sign_light.position = Vector3(0.0, 3.9, front_z + 1.4)
-	sign_light.light_color = Color(1.0, 0.36, 0.52) if neon_mat == _mat_neon_pink else Color(0.32, 0.90, 1.0)
-	sign_light.light_energy = 1.6
-	sign_light.omni_range = 11.0
-	sign_light.omni_attenuation = 1.4
-	sign_light.shadow_enabled = false
-	facade.add_child(sign_light)
+	if not _is_headless():
+		var sign_light := OmniLight3D.new()
+		sign_light.position = Vector3(0.0, 3.9, front_z + 1.4)
+		sign_light.light_color = Color(1.0, 0.36, 0.52) if neon_mat == _mat_neon_pink else Color(0.32, 0.90, 1.0)
+		sign_light.light_energy = 1.85 if biome_type == BiomeType.MIDNIGHT_DOWNTOWN else 1.45
+		sign_light.omni_range = 11.5
+		sign_light.omni_attenuation = 1.4
+		sign_light.shadow_enabled = false
+		facade.add_child(sign_light)
 
 
 func _build_tile_gas_station(gx: int, gz: int, center: Vector3, mask: int) -> void:
@@ -1150,14 +1404,15 @@ func _build_tile_gas_station(gx: int, gz: int, center: Vector3, mask: int) -> vo
 	MeshBuilder.add_mesh_part(vis, "CanopyTube1", MeshBuilder.create_faceted_box(Vector3(4.8, 0.08, 0.28)), _mat_lamp_sodium, Vector3(0.0, canopy_h - 0.36, -1.2), Vector3.ZERO, false)
 	MeshBuilder.add_mesh_part(vis, "CanopyTube2", MeshBuilder.create_faceted_box(Vector3(4.8, 0.08, 0.28)), _mat_lamp_sodium, Vector3(0.0, canopy_h - 0.36, 1.2), Vector3.ZERO, false)
 
-	var canopy_light := OmniLight3D.new()
-	canopy_light.position = Vector3(0.0, canopy_h - 0.7, 0.0)
-	canopy_light.light_color = Color(1.0, 0.86, 0.60)
-	canopy_light.light_energy = 2.4
-	canopy_light.omni_range = 16.0
-	canopy_light.omni_attenuation = 1.35
-	canopy_light.shadow_enabled = false
-	vis.add_child(canopy_light)
+	if not _is_headless():
+		var canopy_light := OmniLight3D.new()
+		canopy_light.position = Vector3(0.0, canopy_h - 0.7, 0.0)
+		canopy_light.light_color = Color(0.86, 0.96, 0.62) if biome_type == BiomeType.INDUSTRIAL_HAZARD else Color(1.0, 0.86, 0.60)
+		canopy_light.light_energy = 2.4
+		canopy_light.omni_range = 16.0
+		canopy_light.omni_attenuation = 1.35
+		canopy_light.shadow_enabled = false
+		vis.add_child(canopy_light)
 
 	# 4 slim canopy support pillars + 2 ruined fuel pump islands
 	for px in [-2.7, 2.7]:
@@ -1479,15 +1734,16 @@ func _build_extraction_beacon() -> void:
 
 	_beacon_orb = MeshBuilder.add_mesh_part(_beacon_root, "BeaconOrb", MeshBuilder.create_faceted_sphere(0.32, 8, 5), _mat_beacon_cyan, Vector3(0.0, 5.85, 0.0), Vector3.ZERO, false)
 
-	_beacon_light = OmniLight3D.new()
-	_beacon_light.name = "BeaconLight"
-	_beacon_light.position = Vector3(0.0, 6.0, 0.0)
-	_beacon_light.light_color = Color(0.24, 0.90, 1.0)
-	_beacon_light.light_energy = 2.4
-	_beacon_light.omni_range = 18.0
-	_beacon_light.omni_attenuation = 1.25
-	_beacon_light.shadow_enabled = false
-	_beacon_root.add_child(_beacon_light)
+	if not _is_headless():
+		_beacon_light = OmniLight3D.new()
+		_beacon_light.name = "BeaconLight"
+		_beacon_light.position = Vector3(0.0, 6.0, 0.0)
+		_beacon_light.light_color = Color(0.24, 0.90, 1.0)
+		_beacon_light.light_energy = 2.4
+		_beacon_light.omni_range = 18.0
+		_beacon_light.omni_attenuation = 1.25
+		_beacon_light.shadow_enabled = false
+		_beacon_root.add_child(_beacon_light)
 
 
 func _build_pack_a_punch() -> void:
@@ -1755,14 +2011,16 @@ func _build_supply_crates() -> void:
 		MeshBuilder.add_mesh_part(lid, "LidMesh", MeshBuilder.create_faceted_box(Vector3(1.20, 0.14, 0.76)), _mat_dark_metal, Vector3.ZERO)
 		var glow := MeshBuilder.add_mesh_part(crate_node, "SupplyStrip", MeshBuilder.create_faceted_box(Vector3(0.95, 0.10, 0.78)), _mat_crate_glow, Vector3(0.0, 0.56, 0.0), Vector3.ZERO, false)
 
-		var light := OmniLight3D.new()
-		light.position = Vector3(0.0, 1.15, 0.0)
-		light.light_color = Color(0.32, 0.95, 0.54)
-		light.light_energy = 1.25
-		light.omni_range = 6.5
-		light.omni_attenuation = 1.5
-		light.shadow_enabled = false
-		crate_node.add_child(light)
+		var light: OmniLight3D = null
+		if not _is_headless():
+			light = OmniLight3D.new()
+			light.position = Vector3(0.0, 1.15, 0.0)
+			light.light_color = Color(0.32, 0.95, 0.54)
+			light.light_energy = 1.25
+			light.omni_range = 6.5
+			light.omni_attenuation = 1.5
+			light.shadow_enabled = false
+			crate_node.add_child(light)
 
 		_supply_crates.append({
 			"node": crate_node,
@@ -1780,17 +2038,177 @@ func _add_streetlamp(parent: Node3D, local_pos: Vector3, with_light: bool) -> vo
 	parent.add_child(lamp)
 	MeshBuilder.add_mesh_part(lamp, "Pole", MeshBuilder.create_faceted_cylinder(0.10, 0.15, 5.8, 6), _mat_dark_metal, Vector3(0.0, 2.9, 0.0))
 	MeshBuilder.add_mesh_part(lamp, "Arm", MeshBuilder.create_faceted_box(Vector3(1.2, 0.12, 0.12)), _mat_dark_metal, Vector3(0.55, 5.75, 0.0))
-	MeshBuilder.add_mesh_part(lamp, "Bulb", MeshBuilder.create_faceted_box(Vector3(0.45, 0.10, 0.24)), _mat_lamp_sodium, Vector3(1.05, 5.65, 0.0), Vector3.ZERO, false)
+	var bulb: MeshInstance3D = MeshBuilder.add_mesh_part(lamp, "Bulb", MeshBuilder.create_faceted_box(Vector3(0.45, 0.10, 0.24)), _mat_lamp_sodium, Vector3(1.05, 5.65, 0.0), Vector3.ZERO, false)
 
-	if with_light:
+	if with_light and not _is_headless():
 		var omni := OmniLight3D.new()
 		omni.position = Vector3(1.05, 5.2, 0.0)
-		omni.light_color = Color(1.0, 0.80, 0.48)
-		omni.light_energy = 2.0
+		var base_e: float = 2.0
+		match biome_type:
+			BiomeType.OVERGROWN_SUBURB:
+				omni.light_color = Color(1.0, 0.80, 0.44)
+				base_e = 1.65
+			BiomeType.INDUSTRIAL_HAZARD:
+				omni.light_color = Color(0.84, 0.96, 0.52)
+				base_e = 1.90
+			_:
+				omni.light_color = Color(1.0, 0.80, 0.50)
+				base_e = 2.25
+		omni.light_energy = base_e
 		omni.omni_range = 15.5
 		omni.omni_attenuation = 1.4
 		omni.shadow_enabled = false
 		lamp.add_child(omni)
+
+		# Deterministic subtle flicker on roughly 1/3 of streetlamps
+		var hash_val: int = int(abs(round(parent.position.x * 3.0 + parent.position.z * 7.0)))
+		if hash_val % 3 == 0:
+			_flicker_lights.append({
+				"mode": "lamp",
+				"light": omni,
+				"bulb": bulb,
+				"base_energy": base_e,
+				"phase": float(hash_val % 19) * 0.73,
+			})
+
+
+func _decorate_tile_for_biome(
+	gx: int,
+	gz: int,
+	center: Vector3,
+	tile_type: TileType,
+	mask: int,
+	is_artery: bool
+) -> void:
+	var deco := _make_tile_visual_node("BiomeDeco_%d_%d" % [gx, gz], center)
+	var tile_hash: int = (gx * 37 + gz * 91 + abs(zone_seed) % 97) % 100
+
+	match biome_type:
+		BiomeType.OVERGROWN_SUBURB:
+			# Low-poly overgrown grass/weed clusters tucked along sidewalk corners & building bases
+			var tuft_mesh := MeshBuilder.create_faceted_prism(Vector3(0.55, 0.48, 0.55))
+			var shrub_mesh := MeshBuilder.create_faceted_sphere(0.52, 6, 4)
+			for corner in [Vector3(-5.2, 0.0, -5.2), Vector3(5.2, 0.0, 5.2), Vector3(-5.2, 0.0, 5.2), Vector3(5.2, 0.0, -5.2)]:
+				var wp: Vector3 = center + corner
+				if _is_inside_bus_corridor(wp):
+					continue
+				if ((int(corner.x) + int(corner.z) + tile_hash) & 1) == 0:
+					MeshBuilder.add_mesh_part(deco, "WeedA_%d_%d" % [int(corner.x), int(corner.z)], tuft_mesh, _mat_foliage, corner + Vector3(0.0, 0.22, 0.0), Vector3(0.0, float(tile_hash * 7), 0.0), false)
+					MeshBuilder.add_mesh_part(deco, "WeedB_%d_%d" % [int(corner.x), int(corner.z)], tuft_mesh, _mat_foliage_dark, corner + Vector3(0.32, 0.18, -0.22), Vector3(0.0, float(tile_hash * 13), 0.0), false)
+				else:
+					MeshBuilder.add_mesh_part(deco, "Shrub_%d_%d" % [int(corner.x), int(corner.z)], shrub_mesh, _mat_foliage_dark, corner + Vector3(0.0, 0.34, 0.0), Vector3.ZERO, false)
+
+			# Suburban picket fence trim & mailbox accents on closed non-artery tile edges
+			if not is_artery and tile_type != TileType.ALLEYWAY:
+				if (mask & DIR_N) == 0 and not _is_inside_bus_corridor(center + Vector3(0.0, 0.0, -4.0)):
+					var picket_m := MeshBuilder.create_faceted_box(Vector3(0.14, 0.86, 0.06))
+					for px in [-2.6, -2.1, -1.6, 1.6, 2.1, 2.6]:
+						MeshBuilder.add_mesh_part(deco, "Picket_%d" % int(px * 10), picket_m, _mat_picket_wood, Vector3(px, 0.43, -4.05), Vector3(0.0, 0.0, 4.0 if px < 0.0 else -3.0), false)
+					# Weathered suburban mailbox
+					if tile_hash % 2 == 0:
+						MeshBuilder.add_mesh_part(deco, "MailboxPost", MeshBuilder.create_faceted_box(Vector3(0.10, 1.05, 0.10)), _mat_wood_board, Vector3(-3.3, 0.52, -3.9), Vector3.ZERO, false)
+						MeshBuilder.add_mesh_part(deco, "MailboxBox", MeshBuilder.create_faceted_box(Vector3(0.24, 0.22, 0.44)), _mat_steel, Vector3(-3.3, 1.08, -3.9), Vector3.ZERO, false)
+
+		BiomeType.INDUSTRIAL_HAZARD:
+			# Corrugated hazard barrels, exhaust stacks, and flickering warm fire barrels
+			var barrel_m := MeshBuilder.create_faceted_cylinder(0.32, 0.32, 0.92, 8)
+			var stripe_m := MeshBuilder.create_faceted_cylinder(0.335, 0.335, 0.16, 8)
+			var spot := Vector3(4.3, 0.0, -4.3) if (tile_hash % 2 == 0) else Vector3(-4.3, 0.0, 4.3)
+			var world_spot: Vector3 = center + spot
+			if not _is_inside_bus_corridor(world_spot) and world_spot.distance_to(_beacon_pos) > 3.5:
+				if (gx + gz) % 3 == 0 and tile_type != TileType.GAS_STATION:
+					_add_fire_barrel(deco, spot, float(tile_hash) * 0.41)
+				else:
+					MeshBuilder.add_mesh_part(deco, "HazBarrelA", barrel_m, _mat_barrel_hazard, spot + Vector3(0.0, 0.46, 0.0), Vector3.ZERO, false)
+					MeshBuilder.add_mesh_part(deco, "HazBandA", stripe_m, _mat_hazard, spot + Vector3(0.0, 0.50, 0.0), Vector3.ZERO, false)
+					MeshBuilder.add_mesh_part(deco, "HazBarrelB", barrel_m, _mat_car_rust, spot + Vector3(0.72, 0.46, 0.18), Vector3.ZERO, false)
+
+			# Industrial chimney/vent stack rising above closed edges
+			if (mask & DIR_W) == 0:
+				MeshBuilder.add_mesh_part(deco, "VentStack", MeshBuilder.create_faceted_cylinder(0.38, 0.46, 8.6, 7), _mat_steel, Vector3(-5.8, 4.3, -2.4))
+				MeshBuilder.add_mesh_part(deco, "VentCap", MeshBuilder.create_faceted_cylinder(0.52, 0.40, 0.32, 7), _mat_hazard, Vector3(-5.8, 8.65, -2.4), Vector3.ZERO, false)
+
+		_: # BiomeType.MIDNIGHT_DOWNTOWN
+			# Tall urban building silhouettes, glowing high-rise window accents & muted neon trim
+			for dir_bit in [DIR_N, DIR_S, DIR_E, DIR_W]:
+				if (mask & dir_bit) != 0:
+					continue
+				if ((gx * 5 + gz * 3 + dir_bit) % 3) != 0:
+					continue
+				var tower_h: float = 5.5 + float((tile_hash + dir_bit * 7) % 5) * 1.4
+				var tower_pos: Vector3
+				var tower_sz: Vector3
+				var win_off: Vector3
+				var win_sz: Vector3
+				match dir_bit:
+					DIR_N:
+						tower_pos = Vector3(0.0, 5.2 + tower_h * 0.5, -5.8)
+						tower_sz = Vector3(8.5, tower_h, 2.6)
+						win_off = Vector3(0.0, 6.8, -4.46)
+						win_sz = Vector3(1.1, 0.7, 0.08)
+					DIR_S:
+						tower_pos = Vector3(0.0, 5.2 + tower_h * 0.5, 5.8)
+						tower_sz = Vector3(8.5, tower_h, 2.6)
+						win_off = Vector3(0.0, 6.8, 4.46)
+						win_sz = Vector3(1.1, 0.7, 0.08)
+					DIR_W:
+						tower_pos = Vector3(-5.8, 5.2 + tower_h * 0.5, 0.0)
+						tower_sz = Vector3(2.6, tower_h, 8.5)
+						win_off = Vector3(-4.46, 6.8, 0.0)
+						win_sz = Vector3(0.08, 0.7, 1.1)
+					_:
+						tower_pos = Vector3(5.8, 5.2 + tower_h * 0.5, 0.0)
+						tower_sz = Vector3(2.6, tower_h, 8.5)
+						win_off = Vector3(4.46, 6.8, 0.0)
+						win_sz = Vector3(0.08, 0.7, 1.1)
+
+				MeshBuilder.add_mesh_part(deco, "SkylineTower_%d" % dir_bit, MeshBuilder.create_faceted_box(tower_sz), _mat_building_c, tower_pos)
+				# Sparse lit apartment/office windows on upper silhouettes
+				var w_mesh := MeshBuilder.create_faceted_box(win_sz)
+				for idx_w in [-2.2, 0.0, 2.2]:
+					if ((int(idx_w * 10) + tile_hash) % 2) == 0:
+						var shift := Vector3(idx_w, 0.0, 0.0) if (dir_bit == DIR_N or dir_bit == DIR_S) else Vector3(0.0, 0.0, idx_w)
+						MeshBuilder.add_mesh_part(deco, "LitWin_%d_%d" % [dir_bit, int(idx_w * 10)], w_mesh, _mat_window_lit, win_off + shift, Vector3.ZERO, false)
+						MeshBuilder.add_mesh_part(deco, "LitWinUp_%d_%d" % [dir_bit, int(idx_w * 10)], w_mesh, _mat_window_lit, win_off + shift + Vector3(0.0, 2.1, 0.0), Vector3.ZERO, false)
+				# Subtle neon roof accent stripe
+				var neon_m: StandardMaterial3D = _mat_neon_cyan if ((gx + gz) % 2 == 0) else _mat_neon_pink
+				var trim_sz := Vector3(7.6, 0.14, 0.14) if (dir_bit == DIR_N or dir_bit == DIR_S) else Vector3(0.14, 0.14, 7.6)
+				MeshBuilder.add_mesh_part(deco, "RoofNeon_%d" % dir_bit, MeshBuilder.create_faceted_box(trim_sz), neon_m, Vector3(win_off.x, 5.2 + tower_h - 0.35, win_off.z), Vector3.ZERO, false)
+
+
+func _add_fire_barrel(parent: Node3D, local_pos: Vector3, phase_offset: float) -> void:
+	var barrel := Node3D.new()
+	barrel.name = "FireBarrel"
+	barrel.position = local_pos
+	parent.add_child(barrel)
+
+	MeshBuilder.add_mesh_part(barrel, "DrumBody", MeshBuilder.create_faceted_cylinder(0.36, 0.34, 0.94, 8), _mat_car_rust, Vector3(0.0, 0.47, 0.0), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(barrel, "DrumBand", MeshBuilder.create_faceted_cylinder(0.375, 0.375, 0.14, 8), _mat_hazard, Vector3(0.0, 0.48, 0.0), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(barrel, "EmberBed", MeshBuilder.create_faceted_cylinder(0.30, 0.30, 0.10, 7), _mat_fire_core, Vector3(0.0, 0.90, 0.0), Vector3.ZERO, false)
+
+	var flame_pivot := Node3D.new()
+	flame_pivot.name = "FlamePivot"
+	flame_pivot.position = Vector3(0.0, 0.94, 0.0)
+	barrel.add_child(flame_pivot)
+	MeshBuilder.add_mesh_part(flame_pivot, "FlameOuter", MeshBuilder.create_faceted_prism(Vector3(0.40, 0.62, 0.40)), _mat_fire_core, Vector3(0.0, 0.28, 0.0), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(flame_pivot, "FlameInner", MeshBuilder.create_faceted_prism(Vector3(0.22, 0.44, 0.22)), _mat_fire_tip, Vector3(0.0, 0.22, 0.0), Vector3(0.0, 45.0, 0.0), false)
+
+	if not _is_headless():
+		var fire_light := OmniLight3D.new()
+		fire_light.position = Vector3(0.0, 1.45, 0.0)
+		fire_light.light_color = Color(1.0, 0.54, 0.18)
+		fire_light.light_energy = 2.15
+		fire_light.omni_range = 10.5
+		fire_light.omni_attenuation = 1.45
+		fire_light.shadow_enabled = false
+		barrel.add_child(fire_light)
+		_flicker_lights.append({
+			"mode": "fire",
+			"light": fire_light,
+			"flame": flame_pivot,
+			"base_energy": 2.15,
+			"phase": phase_offset,
+		})
 
 
 func _bake_navigation() -> void:

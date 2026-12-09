@@ -1,7 +1,7 @@
 class_name CrosshairOverlay
 extends Control
 
-## Programmatic dynamic tactical crosshair and body/headshot hitmarker renderer.
+## Programmatic dynamic tactical crosshair and standard / armored / critical-headshot hitmarker renderer.
 
 var spread_pixels: float = 0.0
 var is_reloading: bool = false
@@ -10,6 +10,7 @@ var _hitmarker_timer: float = 0.0
 var _hitmarker_duration: float = 0.14
 var _hitmarker_is_headshot: bool = false
 var _hitmarker_is_kill: bool = false
+var _hitmarker_is_armor: bool = false
 
 
 func _ready() -> void:
@@ -17,10 +18,11 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 
 
-func trigger_hitmarker(is_headshot: bool, is_kill: bool) -> void:
+func trigger_hitmarker(is_headshot: bool, is_kill: bool, is_armor: bool = false) -> void:
 	_hitmarker_is_headshot = is_headshot
 	_hitmarker_is_kill = is_kill
-	_hitmarker_duration = 0.22 if is_headshot else 0.14
+	_hitmarker_is_armor = is_armor and not is_headshot
+	_hitmarker_duration = 0.24 if is_headshot else (0.18 if is_kill else 0.14)
 	_hitmarker_timer = _hitmarker_duration
 	queue_redraw()
 
@@ -55,20 +57,25 @@ func _draw() -> void:
 	draw_circle(center, 1.8, shadow_color)
 	draw_circle(center, 1.1, base_color)
 
-	# Hitmarker X flash
+	# Hitmarker X flash with snappy pop-in scale impulse
 	if _hitmarker_timer > 0.0:
-		var alpha: float = clampf(_hitmarker_timer / _hitmarker_duration, 0.0, 1.0)
+		var t_norm: float = clampf(_hitmarker_timer / maxf(_hitmarker_duration, 0.01), 0.0, 1.0)
+		var alpha: float = clampf(t_norm * 1.25, 0.0, 1.0)
+		var pop: float = 1.0 + 0.32 * pow(t_norm, 2.0)
+
 		var hm_color: Color
 		if _hitmarker_is_headshot:
-			hm_color = Color(1.0, 0.24, 0.16, alpha)
+			hm_color = Color(1.0, 0.22, 0.14, alpha)
+		elif _hitmarker_is_armor:
+			hm_color = Color(0.56, 0.80, 1.0, alpha)
 		elif _hitmarker_is_kill:
-			hm_color = Color(1.0, 0.78, 0.24, alpha)
+			hm_color = Color(1.0, 0.80, 0.22, alpha)
 		else:
 			hm_color = Color(1.0, 1.0, 1.0, alpha)
 
-		var inner: float = 6.0 if not _hitmarker_is_headshot else 7.0
-		var outer: float = 15.0 if not _hitmarker_is_headshot else 20.0
-		var width: float = 2.4 if not _hitmarker_is_headshot else 3.2
+		var inner: float = (7.0 if _hitmarker_is_headshot else 5.5) * pop
+		var outer: float = (20.5 if _hitmarker_is_headshot else (13.5 if _hitmarker_is_armor else 15.5)) * pop
+		var width: float = 3.2 if _hitmarker_is_headshot else (2.6 if _hitmarker_is_kill else 2.3)
 
 		var diags: Array[Vector2] = [
 			Vector2(-1.0, -1.0).normalized(),
@@ -77,11 +84,24 @@ func _draw() -> void:
 			Vector2(1.0, 1.0).normalized(),
 		]
 		for diag in diags:
-			draw_line(center + diag * inner, center + diag * outer, Color(0.0, 0.0, 0.0, alpha * 0.7), width + 2.0, true)
+			draw_line(center + diag * inner, center + diag * outer, Color(0.0, 0.0, 0.0, alpha * 0.72), width + 2.0, true)
 			draw_line(center + diag * inner, center + diag * outer, hm_color, width, true)
 
-		# Extra crisp gold inner accent on headshots
+		# Extra crisp gold double-chevron outer accents on critical/headshot hits
 		if _hitmarker_is_headshot:
-			var accent := Color(1.0, 0.86, 0.30, alpha)
+			var accent := Color(1.0, 0.88, 0.28, alpha)
 			for diag in diags:
-				draw_line(center + diag * (outer + 2.0), center + diag * (outer + 6.0), accent, 2.0, true)
+				draw_line(center + diag * (outer + 2.5), center + diag * (outer + 7.5), Color(0.0, 0.0, 0.0, alpha * 0.65), 4.0, true)
+				draw_line(center + diag * (outer + 2.5), center + diag * (outer + 7.5), accent, 2.2, true)
+		elif _hitmarker_is_armor:
+			# Subtle steel shield diamond cue around center when bullets glance off Brute armor
+			var r: float = 10.0 * pop
+			var pts: Array[Vector2] = [
+				center + Vector2(0.0, -r),
+				center + Vector2(r, 0.0),
+				center + Vector2(0.0, r),
+				center + Vector2(-r, 0.0),
+			]
+			var rim := Color(0.64, 0.86, 1.0, alpha * 0.8)
+			for i in range(4):
+				draw_line(pts[i], pts[(i + 1) % 4], rim, 1.6, true)

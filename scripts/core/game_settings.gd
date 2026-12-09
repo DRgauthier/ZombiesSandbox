@@ -6,6 +6,7 @@ extends Node
 signal sensitivity_changed(new_value: float)
 signal master_audio_toggled(enabled: bool)
 signal master_volume_changed(linear_volume: float)
+signal damage_numbers_toggled(enabled: bool)
 
 const MIN_SENSITIVITY := 0.05
 const MAX_SENSITIVITY := 0.60
@@ -14,8 +15,10 @@ const DEFAULT_SENSITIVITY := 0.18
 var mouse_sensitivity: float = DEFAULT_SENSITIVITY
 var master_audio_enabled: bool = true
 var master_volume_linear: float = 0.85
+var show_damage_numbers: bool = true
 var base_fov: float = 78.0
-var sprint_fov_bonus: float = 9.0
+var sprint_fov_bonus: float = 8.5
+var ads_fov_offset: float = -10.0
 
 
 func _ready() -> void:
@@ -48,7 +51,16 @@ func set_master_volume_linear(value: float) -> void:
 	master_volume_changed.emit(master_volume_linear)
 
 
+func set_show_damage_numbers(enabled: bool) -> void:
+	if enabled == show_damage_numbers:
+		return
+	show_damage_numbers = enabled
+	damage_numbers_toggled.emit(show_damage_numbers)
+
+
 func _apply_audio_bus_settings() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	var master_idx: int = AudioServer.get_bus_index("Master")
 	if master_idx < 0:
 		return

@@ -107,6 +107,7 @@ var _sens_value_label: Label
 var _audio_toggle: CheckButton
 var _volume_slider: HSlider
 var _volume_value_label: Label
+var _dmg_numbers_toggle: CheckButton
 var _btn_multiplayer_lobby: Button
 var _btn_return_hub_pause: Button
 var _btn_debug_scraps_pause: Button
@@ -123,9 +124,18 @@ var _summary_headshots_label: Label
 var _summary_scraps_label: Label
 var _summary_balance_label: Label
 
+# Milestone 6 combat polish: edge vignette shader, heartbeat audio cue, acid tint, floating damage numbers
+const LOW_HEALTH_THRESHOLD: float = 0.30
+const MAX_FLOATING_DAMAGE_NUMBERS: int = 24
+
+var _vignette_material: ShaderMaterial
+var _damage_numbers_container: Control
 var _damage_flash_alpha: float = 0.0
 var _nuke_flash_alpha: float = 0.0
 var _low_health_ratio: float = 1.0
+var _acid_hazard_blend: float = 0.0
+var _acid_hazard_active: bool = false
+var _heartbeat_timer: float = 0.0
 var _banner_timer: float = 0.0
 var _headshot_toast_timer: float = 0.0
 var _insta_kill_active: bool = false
@@ -149,12 +159,33 @@ func _process(delta: float) -> void:
 		if _damage_flash_alpha > 0.0:
 			_damage_flash_alpha = maxf(0.0, _damage_flash_alpha - delta * 2.4)
 
-		var low_hp_pulse: float = 0.0
-		if _low_health_ratio < 0.38:
-			var pulse: float = 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.008)
-			low_hp_pulse = (1.0 - _low_health_ratio / 0.38) * (0.18 + 0.14 * pulse)
+		var acid_target: float = 1.0 if _acid_hazard_active else 0.0
+		_acid_hazard_blend = lerpf(_acid_hazard_blend, acid_target, minf(delta * 7.5, 1.0))
 
-		_damage_vignette.color = Color(0.72, 0.04, 0.04, clampf(_damage_flash_alpha + low_hp_pulse, 0.0, 0.62))
+		var low_hp_edge: float = 0.0
+		var low_hp_desat: float = 0.0
+		var paused_or_over: bool = _pause_overlay.visible or _game_over_overlay.visible or _deploy_overlay.visible
+		if _low_health_ratio > 0.0 and _low_health_ratio < LOW_HEALTH_THRESHOLD:
+			var severity: float = clampf(1.0 - (_low_health_ratio / LOW_HEALTH_THRESHOLD), 0.0, 1.0)
+			# Double-beat organic heartbeat curve synchronized with heartbeat SFX
+			var beat_period: float = lerpf(0.96, 0.56, severity)
+			var beat_u: float = fmod(Time.get_ticks_msec() * 0.001, beat_period) / beat_period
+			var lub: float = exp(-pow((beat_u - 0.14) / 0.08, 2.0))
+			var dub: float = exp(-pow((beat_u - 0.34) / 0.09, 2.0)) * 0.72
+			var pulse: float = maxf(lub, dub)
+			low_hp_edge = (0.34 + 0.44 * severity) + pulse * (0.20 + 0.18 * severity)
+			low_hp_desat = severity * 0.34
+
+			if not paused_or_over:
+				_heartbeat_timer -= delta
+				if _heartbeat_timer <= 0.0:
+					_heartbeat_timer = beat_period
+					AudioManager.play_heartbeat()
+		else:
+			_heartbeat_timer = 0.0
+
+		var total_red: float = clampf(_damage_flash_alpha * 1.15 + low_hp_edge, 0.0, 0.95)
+		_apply_vignette_shader_params(total_red, low_hp_desat, _acid_hazard_blend * 0.42)
 
 		if _nuke_flash_alpha > 0.0 and _nuke_flash_rect != null:
 			_nuke_flash_alpha = maxf(0.0, _nuke_flash_alpha - delta * 0.85)
@@ -175,7 +206,10 @@ func _process(delta: float) -> void:
 			_points_label.text = "%d PTS" % int(round(_displayed_points))
 	else:
 		_damage_flash_alpha = 0.0
-		_damage_vignette.color = Color(0.72, 0.04, 0.04, 0.0)
+		_acid_hazard_active = false
+		_acid_hazard_blend = 0.0
+		_heartbeat_timer = 0.0
+		_apply_vignette_shader_params(0.0, 0.0, 0.0)
 		_nuke_flash_alpha = 0.0
 		if _nuke_flash_rect != null:
 			_nuke_flash_rect.color = Color(0.86, 1.0, 0.88, 0.0)
@@ -195,6 +229,20 @@ func _process(delta: float) -> void:
 			_headshot_toast.modulate.a = clampf(_headshot_toast_timer / 0.45, 0.0, 1.0)
 
 
+func _apply_vignette_shader_params(red_strength: float, desat_strength: float, acid_strength: float) -> void:
+	if _vignette_material != null:
+		_vignette_material.set_shader_parameter("red_strength", red_strength)
+		_vignette_material.set_shader_parameter("desat_strength", desat_strength)
+		_vignette_material.set_shader_parameter("acid_strength", acid_strength)
+		_damage_vignette.visible = (red_strength > 0.005 or desat_strength > 0.005 or acid_strength > 0.005)
+	elif _damage_vignette != null:
+		_damage_vignette.color = Color(0.72, 0.04, 0.04, clampf(red_strength * 0.45, 0.0, 0.55))
+
+
+func set_acid_hazard_active(active: bool) -> void:
+	_acid_hazard_active = active
+
+
 func set_mode(new_mode: HUDMode) -> void:
 	_mode = new_mode
 	_combat_group.visible = (_mode == HUDMode.COMBAT)
@@ -202,13 +250,18 @@ func set_mode(new_mode: HUDMode) -> void:
 	if _mode == HUDMode.HUB:
 		_low_health_ratio = 1.0
 		_damage_flash_alpha = 0.0
+		_acid_hazard_active = false
+		_acid_hazard_blend = 0.0
+		_heartbeat_timer = 0.0
 		_nuke_flash_alpha = 0.0
-		_insta_kill_active = false
-		_insta_kill_remaining = 0.0
+		_apply_vignette_shader_params(0.0, 0.0, 0.0)
 		if _nuke_flash_rect != null:
 			_nuke_flash_rect.color = Color(0.86, 1.0, 0.88, 0.0)
 		if _perk_status_panel != null:
 			_perk_status_panel.visible = false
+		if _damage_numbers_container != null:
+			for child in _damage_numbers_container.get_children():
+				child.queue_free()
 		_headshot_toast.visible = false
 		_bus_waypoint_panel.visible = false
 		_beacon_waypoint_panel.visible = false
@@ -285,13 +338,83 @@ func update_crosshair(spread: float, is_reloading: bool) -> void:
 	_crosshair.is_reloading = is_reloading
 
 
-func show_hitmarker(is_headshot: bool, is_kill: bool) -> void:
-	_crosshair.trigger_hitmarker(is_headshot, is_kill)
+func show_hitmarker(is_headshot: bool, is_kill: bool, is_armor: bool = false) -> void:
+	_crosshair.trigger_hitmarker(is_headshot, is_kill, is_armor)
 	if is_headshot:
 		_headshot_toast.text = "HEADSHOT KILL!" if is_kill else "HEADSHOT!"
+		_headshot_toast.add_theme_color_override("font_color", Color(1.0, 0.80, 0.25))
 		_headshot_toast.visible = true
 		_headshot_toast.modulate.a = 1.0
 		_headshot_toast_timer = 0.55
+	elif is_armor:
+		_headshot_toast.text = "ARMORED"
+		_headshot_toast.add_theme_color_override("font_color", Color(0.62, 0.84, 1.0))
+		_headshot_toast.visible = true
+		_headshot_toast.modulate.a = 0.95
+		_headshot_toast_timer = 0.35
+
+
+func spawn_damage_number(
+	camera: Camera3D,
+	world_pos: Vector3,
+	damage_amount: float,
+	is_headshot: bool = false,
+	is_armor: bool = false,
+	is_kill: bool = false
+) -> void:
+	if not GameSettings.show_damage_numbers or DisplayServer.get_name() == "headless":
+		return
+	if _mode != HUDMode.COMBAT or _damage_numbers_container == null or not is_inside_tree():
+		return
+	var dmg_int: int = int(round(damage_amount))
+	if dmg_int <= 0:
+		return
+
+	# Keep floating damage popups bounded for clean readability under rapid SMG/shotgun fire
+	while _damage_numbers_container.get_child_count() >= MAX_FLOATING_DAMAGE_NUMBERS:
+		var oldest: Node = _damage_numbers_container.get_child(0)
+		oldest.queue_free()
+		_damage_numbers_container.remove_child(oldest)
+
+	var vp_size: Vector2 = get_viewport().get_visible_rect().size
+	var screen_pos: Vector2 = vp_size * 0.5 + Vector2(randf_range(-28.0, 28.0), randf_range(-26.0, -10.0))
+	if camera != null and is_instance_valid(camera) and world_pos != Vector3.ZERO:
+		var local_p: Vector3 = camera.to_local(world_pos)
+		if local_p.z < -0.05:
+			var projected: Vector2 = camera.unproject_position(world_pos)
+			if projected.x >= 20.0 and projected.x <= vp_size.x - 20.0 and projected.y >= 20.0 and projected.y <= vp_size.y - 20.0:
+				screen_pos = projected + Vector2(randf_range(-16.0, 16.0), randf_range(-18.0, -6.0))
+
+	var lbl := Label.new()
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl.text = "%d!" % dmg_int if is_headshot else ("%d" % dmg_int)
+	var font_sz: int = 23 if (is_headshot and is_kill) else (20 if is_headshot else (15 if is_armor else 17))
+	lbl.add_theme_font_size_override("font_size", font_sz)
+	lbl.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.92))
+	lbl.add_theme_constant_override("outline_size", 4)
+
+	var col: Color
+	if is_headshot:
+		col = Color(1.0, 0.84, 0.22) if not is_kill else Color(1.0, 0.40, 0.16)
+	elif is_armor:
+		col = Color(0.62, 0.82, 1.0)
+	elif is_kill:
+		col = Color(1.0, 0.92, 0.58)
+	else:
+		col = Color(0.96, 0.97, 0.99)
+	lbl.add_theme_color_override("font_color", col)
+	lbl.position = screen_pos - Vector2(18.0, 12.0)
+	lbl.scale = Vector2(1.28, 1.28) if is_headshot else Vector2(1.12, 1.12)
+	_damage_numbers_container.add_child(lbl)
+
+	var drift_x: float = randf_range(-20.0, 20.0)
+	var rise_y: float = -54.0 if is_headshot else -40.0
+	var tween: Tween = lbl.create_tween()
+	tween.set_parallel(true)
+	tween.tween_property(lbl, "position", lbl.position + Vector2(drift_x, rise_y), 0.62).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(lbl, "scale", Vector2.ONE, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tween.tween_property(lbl, "modulate:a", 0.0, 0.44).set_delay(0.18)
+	tween.chain().tween_callback(lbl.queue_free)
 
 
 func update_health(current_hp: float, max_hp: float) -> void:
@@ -530,10 +653,13 @@ func update_insta_kill_hud(active: bool, seconds_remaining: float, max_duration:
 		_perk_status_panel.modulate.a = 1.0
 
 
-func update_run_stats(kills: int, headshots: int, backpack_scraps: int, district_name: String, zone_seed: int) -> void:
+func update_run_stats(kills: int, headshots: int, backpack_scraps: int, district_name: String, zone_seed: int, biome_name: String = "") -> void:
 	_kills_label.text = "KILLS: %d   |   HEADSHOTS: %d" % [kills, headshots]
 	_backpack_label.text = "BACKPACK LOOT: %d SCRAPS (1.5x EVAC)" % backpack_scraps
-	_seed_label.text = "%s  |  #%d" % [district_name, zone_seed]
+	if biome_name.is_empty():
+		_seed_label.text = "%s  |  #%d" % [district_name, zone_seed]
+	else:
+		_seed_label.text = "%s (%s)  |  #%d" % [district_name, biome_name, zone_seed]
 
 
 ## Backward-compatible wave stats updater (kept for TestArena fallback)
@@ -819,6 +945,9 @@ func _sync_settings_controls() -> void:
 	_audio_toggle.text = "ON" if GameSettings.master_audio_enabled else "MUTED"
 	_volume_slider.set_value_no_signal(GameSettings.master_volume_linear * 100.0)
 	_volume_value_label.text = "%d%%" % int(round(GameSettings.master_volume_linear * 100.0))
+	if _dmg_numbers_toggle != null:
+		_dmg_numbers_toggle.set_pressed_no_signal(GameSettings.show_damage_numbers)
+		_dmg_numbers_toggle.text = "ON" if GameSettings.show_damage_numbers else "OFF"
 
 
 func _build_ui() -> void:
@@ -828,12 +957,39 @@ func _build_ui() -> void:
 	_hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_hud_root)
 
-	# Fullscreen red damage vignette overlay
+	# Fullscreen radial red edge vignette + low-health desaturation + acid edge cue (headless-safe)
 	_damage_vignette = ColorRect.new()
 	_damage_vignette.name = "DamageVignette"
 	_damage_vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_damage_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_damage_vignette.color = Color(0.7, 0.04, 0.04, 0.0)
+	if DisplayServer.get_name() != "headless":
+		var vig_shader := Shader.new()
+		vig_shader.code = """
+shader_type canvas_item;
+uniform sampler2D SCREEN_TEXTURE : hint_screen_texture, filter_linear_mipmap;
+uniform float red_strength : hint_range(0.0, 1.0) = 0.0;
+uniform float desat_strength : hint_range(0.0, 1.0) = 0.0;
+uniform float acid_strength : hint_range(0.0, 1.0) = 0.0;
+
+void fragment() {
+	vec2 centered = UV - vec2(0.5);
+	float dist = length(centered * vec2(1.18, 1.08));
+	float edge = smoothstep(0.28, 0.80, dist);
+	vec3 screen_col = texture(SCREEN_TEXTURE, SCREEN_UV).rgb;
+	float luma = dot(screen_col, vec3(0.299, 0.587, 0.114));
+	vec3 col = mix(screen_col, vec3(luma), clamp(desat_strength * (0.45 + 0.55 * edge), 0.0, 0.60));
+	col = mix(col, vec3(0.58, 0.03, 0.03), clamp(edge * red_strength * 0.78, 0.0, 0.82));
+	col = mix(col, vec3(0.22, 0.78, 0.12), clamp(edge * acid_strength * 0.65, 0.0, 0.55));
+	float out_alpha = clamp(max(max(red_strength, acid_strength) * edge * 0.95, desat_strength), 0.0, 1.0);
+	COLOR = vec4(col, out_alpha);
+}
+"""
+		_vignette_material = ShaderMaterial.new()
+		_vignette_material.shader = vig_shader
+		_damage_vignette.material = _vignette_material
+		_damage_vignette.color = Color(1.0, 1.0, 1.0, 1.0)
+		_damage_vignette.visible = false
 	_hud_root.add_child(_damage_vignette)
 
 	# Fullscreen white-green nuclear flash overlay (triggered by Nuke perk drop)
@@ -850,6 +1006,13 @@ func _build_ui() -> void:
 	_combat_group.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_combat_group.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hud_root.add_child(_combat_group)
+
+	# Toggleable projected floating damage numbers layer
+	_damage_numbers_container = Control.new()
+	_damage_numbers_container.name = "FloatingDamageNumbers"
+	_damage_numbers_container.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_damage_numbers_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_combat_group.add_child(_damage_numbers_container)
 
 	# Hub HUD group
 	_hub_group = Control.new()
@@ -1636,7 +1799,7 @@ func _build_pause_menu() -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_pause_overlay.add_child(center)
 
-	var card := _create_modal_card(Vector2(450, 595))
+	var card := _create_modal_card(Vector2(450, 632))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
@@ -1705,6 +1868,19 @@ func _build_pause_menu() -> void:
 	_volume_slider.value = GameSettings.master_volume_linear * 100.0
 	_volume_slider.value_changed.connect(_on_volume_changed)
 	vbox.add_child(_volume_slider)
+
+	# Floating Damage Numbers toggle row
+	var dmg_row := HBoxContainer.new()
+	vbox.add_child(dmg_row)
+	var dmg_lbl := Label.new()
+	dmg_lbl.text = "Floating Damage Numbers"
+	dmg_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dmg_row.add_child(dmg_lbl)
+	_dmg_numbers_toggle = CheckButton.new()
+	_dmg_numbers_toggle.button_pressed = GameSettings.show_damage_numbers
+	_dmg_numbers_toggle.text = "ON" if GameSettings.show_damage_numbers else "OFF"
+	_dmg_numbers_toggle.toggled.connect(_on_damage_numbers_toggled)
+	dmg_row.add_child(_dmg_numbers_toggle)
 
 	# Action buttons
 	var btn_resume := _create_action_button("RESUME", Color(0.18, 0.56, 0.34))
@@ -1880,3 +2056,10 @@ func _on_audio_toggled(enabled: bool) -> void:
 func _on_volume_changed(value: float) -> void:
 	GameSettings.set_master_volume_linear(value / 100.0)
 	_volume_value_label.text = "%d%%" % int(round(value))
+
+
+func _on_damage_numbers_toggled(enabled: bool) -> void:
+	GameSettings.set_show_damage_numbers(enabled)
+	if _dmg_numbers_toggle != null:
+		_dmg_numbers_toggle.text = "ON" if enabled else "OFF"
+

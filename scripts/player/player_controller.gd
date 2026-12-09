@@ -58,6 +58,7 @@ const MELEE_REACH: float = 2.55
 const MELEE_DAMAGE: float = 90.0
 
 const WEAPON_BASE_POS := Vector3(0.20, -0.185, -0.39)
+const WEAPON_ADS_POS := Vector3(0.055, -0.142, -0.33)
 
 # Multiplayer identity & synchronized state (~25 Hz via MultiplayerSynchronizer)
 var peer_id: int = 1
@@ -90,6 +91,8 @@ var _melee_cooldown: float = 0.0
 var _melee_anim_timer: float = 0.0
 var _fire_anim_timer: float = 0.0
 var _projectile_container: Node3D
+var last_melee_hit_pos: Vector3 = Vector3.ZERO
+var last_melee_hit_armor: bool = false
 
 var _head: Node3D
 var _camera: Camera3D
@@ -122,11 +125,25 @@ var _meta_reload_bonus: float = 0.0
 
 var _pitch_rad: float = 0.0
 var _recoil_pitch_offset: float = 0.0
+var _recoil_pitch_vel: float = 0.0
 var _recoil_yaw_offset: float = 0.0
+var _recoil_roll_offset: float = 0.0
 var _damage_punch_roll: float = 0.0
+var _shot_fov_punch: float = 0.0
+
+# Localized camera shake (Brute slam, Volatile blast, grenades, nuke — skipped headless)
+var _shake_trauma: float = 0.0
+var _shake_decay_rate: float = 2.4
+var _shake_time: float = 0.0
+
+# Acid Spitter hazard slow status
+var _acid_slow_timer: float = 0.0
+var _acid_slow_factor: float = 0.0
 
 var _is_sprinting: bool = false
 var _is_crouching: bool = false
+var _is_ads: bool = false
+var _ads_blend: float = 0.0
 var _was_on_floor: bool = true
 var _bob_phase: float = 0.0
 var _land_dip: float = 0.0
@@ -216,11 +233,20 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion and InputHelper.is_mouse_captured():
 		var motion := event as InputEventMouseMotion
-		var sens: float = GameSettings.mouse_sensitivity * 0.012
+		var ads_sens_scale: float = lerpf(1.0, 0.72, _ads_blend)
+		var sens: float = GameSettings.mouse_sensitivity * 0.012 * ads_sens_scale
 		rotate_y(-motion.relative.x * sens)
-		_pitch_rad = clampf(_pitch_rad - motion.relative.y * sens, deg_to_rad(-86.0), deg_to_rad(86.0))
-		_sway_offset.x = clampf(_sway_offset.x - motion.relative.x * 0.00038, -0.032, 0.032)
-		_sway_offset.y = clampf(_sway_offset.y + motion.relative.y * 0.00038, -0.024, 0.024)
+		var delta_pitch: float = -motion.relative.y * sens
+		# If pulling mouse down to compensate active firing recoil, bleed off recoil offset first so recoil never fights look
+		if delta_pitch < 0.0 and _recoil_pitch_offset > 0.0:
+			var absorb: float = minf(_recoil_pitch_offset, -delta_pitch)
+			_recoil_pitch_offset -= absorb
+			_recoil_pitch_vel = minf(_recoil_pitch_vel, 0.0)
+			delta_pitch += absorb
+		_pitch_rad = clampf(_pitch_rad + delta_pitch, deg_to_rad(-86.0), deg_to_rad(86.0))
+		var sway_mult: float = lerpf(1.0, 0.35, _ads_blend)
+		_sway_offset.x = clampf(_sway_offset.x - motion.relative.x * 0.00038 * sway_mult, -0.032, 0.032)
+		_sway_offset.y = clampf(_sway_offset.y + motion.relative.y * 0.00038 * sway_mult, -0.024, 0.024)
 	elif combat_enabled and (not is_downed) and InputHelper.is_mouse_captured() and event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
@@ -249,6 +275,10 @@ func _physics_process(delta: float) -> void:
 		_melee_anim_timer = maxf(0.0, _melee_anim_timer - delta)
 	if _fire_anim_timer > 0.0:
 		_fire_anim_timer = maxf(0.0, _fire_anim_timer - delta)
+	if _acid_slow_timer > 0.0:
+		_acid_slow_timer = maxf(0.0, _acid_slow_timer - delta)
+		if _acid_slow_timer <= 0.0:
+			_acid_slow_factor = 0.0
 
 	if not is_extraction_secured:
 		_update_movement(delta)
@@ -644,8 +674,16 @@ func reset_for_hub(spawn_transform: Transform3D) -> void:
 	sync_yaw = rotation.y
 	_pitch_rad = 0.0
 	_recoil_pitch_offset = 0.0
+	_recoil_pitch_vel = 0.0
 	_recoil_yaw_offset = 0.0
+	_recoil_roll_offset = 0.0
 	_damage_punch_roll = 0.0
+	_shot_fov_punch = 0.0
+	_shake_trauma = 0.0
+	_acid_slow_timer = 0.0
+	_acid_slow_factor = 0.0
+	_is_ads = false
+	_ads_blend = 0.0
 	_crosshair_kick = 0.0
 	_land_dip = 0.0
 	if _head != null:
@@ -676,8 +714,16 @@ func reset_for_new_run(spawn_transform: Transform3D, meta_loadout: Dictionary = 
 	sync_yaw = rotation.y
 	_pitch_rad = 0.0
 	_recoil_pitch_offset = 0.0
+	_recoil_pitch_vel = 0.0
 	_recoil_yaw_offset = 0.0
+	_recoil_roll_offset = 0.0
 	_damage_punch_roll = 0.0
+	_shot_fov_punch = 0.0
+	_shake_trauma = 0.0
+	_acid_slow_timer = 0.0
+	_acid_slow_factor = 0.0
+	_is_ads = false
+	_ads_blend = 0.0
 	_crosshair_kick = 0.0
 	_land_dip = 0.0
 	if _head != null:
@@ -701,6 +747,51 @@ func reset_for_new_run(spawn_transform: Transform3D, meta_loadout: Dictionary = 
 			give_weapon(StarterPistol.new(), false)
 			health_changed.emit(current_health, max_health)
 			grenades_changed.emit(current_grenades, max_grenades)
+
+
+## Localized camera shake impulse (Brute slam, Volatile blast, grenades, nuke). Skipped on headless server.
+func add_camera_shake(intensity: float, duration: float = 0.28) -> void:
+	if DisplayServer.get_name() == "headless" or not is_local_player():
+		return
+	var clamped: float = clampf(intensity, 0.0, 1.0)
+	if clamped <= 0.001:
+		return
+	_shake_trauma = minf(1.0, maxf(_shake_trauma, clamped))
+	_shake_decay_rate = 1.0 / maxf(duration, 0.12)
+
+
+func is_acid_slowed() -> bool:
+	return _acid_slow_timer > 0.0
+
+
+func is_aiming_down_sights() -> bool:
+	return _is_ads
+
+
+## Called on the authoritative host (e.g., by AcidHazardPatch) to slow ANY peer's player.
+func apply_server_acid_slow(duration: float, slow_factor: float) -> void:
+	if duration <= 0.0 or is_dead or is_downed or is_extraction_secured:
+		return
+	if NetworkManager != null and NetworkManager.is_multiplayer_active():
+		if peer_id == NetworkManager.get_local_peer_id():
+			_apply_acid_slow_local(duration, slow_factor)
+		else:
+			rpc_apply_acid_slow.rpc_id(peer_id, duration, slow_factor)
+	else:
+		_apply_acid_slow_local(duration, slow_factor)
+
+
+func _apply_acid_slow_local(duration: float, slow_factor: float) -> void:
+	_acid_slow_timer = maxf(_acid_slow_timer, duration)
+	_acid_slow_factor = clampf(maxf(_acid_slow_factor, slow_factor), 0.0, 0.55)
+
+
+@rpc("any_peer", "call_local", "unreliable")
+func rpc_apply_acid_slow(duration: float, slow_factor: float) -> void:
+	var sender: int = multiplayer.get_remote_sender_id()
+	if sender != 0 and sender != 1:
+		return
+	_apply_acid_slow_local(duration, slow_factor)
 
 
 ## Called on the authoritative host (e.g., by ZombieEnemy) to deal damage to ANY peer's player.
@@ -789,6 +880,9 @@ func enter_downed_state(bleedout_sec: float = 45.0) -> void:
 	sync_anim_state = AnimState.DOWNED
 	_is_sprinting = false
 	_is_crouching = false
+	_is_ads = false
+	_acid_slow_timer = 0.0
+	_acid_slow_factor = 0.0
 	if _current_weapon != null and is_instance_valid(_current_weapon):
 		_current_weapon.cancel_reload()
 	if is_local_player():
@@ -803,6 +897,8 @@ func revive_from_downed(restored_hp: float = -1.0) -> void:
 		return
 	is_downed = false
 	is_dead = false
+	_acid_slow_timer = 0.0
+	_acid_slow_factor = 0.0
 	var target_hp: float = restored_hp if restored_hp > 0.0 else (max_health * 0.5)
 	current_health = clampf(target_hp, 1.0, max_health)
 	sync_health = current_health
@@ -823,6 +919,9 @@ func enter_dead_state() -> void:
 		return
 	is_dead = true
 	is_downed = false
+	_is_ads = false
+	_acid_slow_timer = 0.0
+	_acid_slow_factor = 0.0
 	current_health = 0.0
 	sync_health = 0.0
 	sync_downed = false
@@ -883,6 +982,8 @@ func perform_melee_attack() -> bool:
 		var res: Dictionary = best_zombie.receive_damage(MELEE_DAMAGE, 1.0, false, hit_point, -cam_fwd)
 		if bool(res.get("hit", false)):
 			AudioManager.play_melee_hit()
+			last_melee_hit_pos = hit_point
+			last_melee_hit_armor = bool(res.get("armor_hit", false))
 			melee_hit_confirmed.emit(bool(res.get("is_kill", false)), float(res.get("damage", MELEE_DAMAGE)))
 
 	return true
@@ -924,7 +1025,8 @@ func get_crosshair_spread() -> float:
 	var air_spread: float = 0.0 if is_on_floor() else 8.0
 	var sprint_spread: float = 6.0 if _is_sprinting else 0.0
 	var crouch_bonus: float = -3.0 if _is_crouching else 0.0
-	return maxf(0.0, move_spread + air_spread + sprint_spread + crouch_bonus + _crosshair_kick * 12.0)
+	var raw: float = maxf(0.0, move_spread + air_spread + sprint_spread + crouch_bonus + _crosshair_kick * 12.0)
+	return lerpf(raw, raw * 0.35, _ads_blend)
 
 
 func _clear_inventory() -> void:
@@ -1165,8 +1267,9 @@ func _update_movement(delta: float) -> void:
 
 	var moving_forward: bool = input_vec.y < -0.1
 	var reloading: bool = _current_weapon != null and _current_weapon.is_reloading
+	_is_ads = combat_enabled and (not is_downed) and (not reloading) and (_melee_anim_timer <= 0.0) and InputHelper.is_mouse_captured() and Input.is_action_pressed(&"ads")
 	_is_crouching = (not is_downed) and Input.is_action_pressed(&"crouch") and is_on_floor()
-	_is_sprinting = (not is_downed) and (not _is_crouching) and Input.is_action_pressed(&"sprint") and moving_forward and is_on_floor() and not reloading
+	_is_sprinting = (not is_downed) and (not _is_crouching) and (not _is_ads) and Input.is_action_pressed(&"sprint") and moving_forward and is_on_floor() and not reloading
 
 	var target_speed: float = WALK_SPEED
 	if is_downed:
@@ -1175,6 +1278,11 @@ func _update_movement(delta: float) -> void:
 		target_speed = CROUCH_SPEED
 	elif _is_sprinting:
 		target_speed = SPRINT_SPEED
+	elif _is_ads:
+		target_speed = WALK_SPEED * 0.78
+
+	if _acid_slow_timer > 0.0:
+		target_speed *= (1.0 - clampf(_acid_slow_factor, 0.0, 0.55))
 
 	var target_vel: Vector3 = wish_dir * target_speed
 
@@ -1228,14 +1336,37 @@ func _update_weapon_input() -> void:
 		var move_factor: float = clampf(Vector2(velocity.x, velocity.z).length() / WALK_SPEED, 0.0, 1.5)
 		if not is_on_floor():
 			move_factor += 0.6
-		_current_weapon.try_fire(_camera, move_factor)
+		var spread_mult: float = lerpf(1.0, 0.42, _ads_blend)
+		_current_weapon.try_fire(_camera, move_factor, spread_mult)
 
 
 func _update_camera_and_viewmodel(delta: float) -> void:
-	_recoil_pitch_offset = lerpf(_recoil_pitch_offset, 0.0, minf(delta * 11.0, 1.0))
-	_recoil_yaw_offset = lerpf(_recoil_yaw_offset, 0.0, minf(delta * 11.0, 1.0))
+	# Smooth ADS blend
+	var target_ads: float = 1.0 if (_is_ads and combat_enabled and not is_downed) else 0.0
+	_ads_blend = lerpf(_ads_blend, target_ads, minf(delta * 14.0, 1.0))
+
+	# Two-stage spring recoil recovery (never mutates _pitch_rad so manual camera look stays pure)
+	_recoil_pitch_offset += _recoil_pitch_vel * delta
+	_recoil_pitch_vel = lerpf(_recoil_pitch_vel, 0.0, minf(delta * 20.0, 1.0))
+	_recoil_pitch_offset = clampf(_recoil_pitch_offset, 0.0, deg_to_rad(11.0))
+	_recoil_pitch_offset = lerpf(_recoil_pitch_offset, 0.0, minf(delta * 10.5, 1.0))
+	_recoil_yaw_offset = lerpf(_recoil_yaw_offset, 0.0, minf(delta * 12.0, 1.0))
+	_recoil_roll_offset = lerpf(_recoil_roll_offset, 0.0, minf(delta * 13.0, 1.0))
 	_damage_punch_roll = lerpf(_damage_punch_roll, 0.0, minf(delta * 9.0, 1.0))
 	_crosshair_kick = lerpf(_crosshair_kick, 0.0, minf(delta * 10.0, 1.0))
+	_shot_fov_punch = lerpf(_shot_fov_punch, 0.0, minf(delta * 14.0, 1.0))
+
+	# Localized procedural camera shake (decays smoothly, skipped headless)
+	var shake_pitch: float = 0.0
+	var shake_yaw: float = 0.0
+	var shake_roll: float = 0.0
+	if _shake_trauma > 0.001 and DisplayServer.get_name() != "headless":
+		_shake_time += delta
+		var mag: float = _shake_trauma * _shake_trauma
+		shake_pitch = sin(_shake_time * 43.0) * deg_to_rad(3.2) * mag
+		shake_yaw = cos(_shake_time * 37.0) * deg_to_rad(2.4) * mag
+		shake_roll = sin(_shake_time * 51.0) * deg_to_rad(4.2) * mag
+		_shake_trauma = maxf(0.0, _shake_trauma - delta * _shake_decay_rate)
 
 	var target_head_y: float = HEAD_HEIGHT_STAND
 	if is_downed:
@@ -1244,12 +1375,15 @@ func _update_camera_and_viewmodel(delta: float) -> void:
 		target_head_y = HEAD_HEIGHT_CROUCH
 	_head.position.y = lerpf(_head.position.y, target_head_y, minf(delta * 10.0, 1.0))
 
-	_head.rotation.x = clampf(_pitch_rad + _recoil_pitch_offset, deg_to_rad(-88.0), deg_to_rad(88.0))
-	_head.rotation.y = _recoil_yaw_offset
-	_head.rotation.z = _damage_punch_roll + (deg_to_rad(-12.0) if is_downed else 0.0)
+	_head.rotation.x = clampf(_pitch_rad + _recoil_pitch_offset + shake_pitch, deg_to_rad(-88.0), deg_to_rad(88.0))
+	_head.rotation.y = _recoil_yaw_offset + shake_yaw
+	_head.rotation.z = _damage_punch_roll + _recoil_roll_offset + shake_roll + (deg_to_rad(-12.0) if is_downed else 0.0)
 
-	var target_fov: float = GameSettings.base_fov + (GameSettings.sprint_fov_bonus if _is_sprinting else 0.0)
-	_camera.fov = lerpf(_camera.fov, target_fov, minf(delta * 10.0, 1.0))
+	# Smooth sprint / ADS / heavy-shot FOV shifts
+	var sprint_fov: float = GameSettings.sprint_fov_bonus if _is_sprinting else 0.0
+	var ads_fov: float = GameSettings.ads_fov_offset * _ads_blend
+	var target_fov: float = clampf(GameSettings.base_fov + sprint_fov + ads_fov + _shot_fov_punch, 52.0, 108.0)
+	_camera.fov = lerpf(_camera.fov, target_fov, minf(delta * 12.0, 1.0))
 
 	if not combat_enabled or is_downed:
 		return
@@ -1272,8 +1406,9 @@ func _update_camera_and_viewmodel(delta: float) -> void:
 	else:
 		_bob_phase = lerpf(_bob_phase, 0.0, minf(delta * 6.0, 1.0))
 
-	var bob_x: float = cos(_bob_phase) * 0.011 * move_ratio
-	var bob_y: float = absf(sin(_bob_phase)) * -0.013 * move_ratio
+	var bob_scale: float = lerpf(1.0, 0.25, _ads_blend)
+	var bob_x: float = cos(_bob_phase) * 0.011 * move_ratio * bob_scale
+	var bob_y: float = absf(sin(_bob_phase)) * -0.013 * move_ratio * bob_scale
 
 	_sway_offset = _sway_offset.lerp(Vector2.ZERO, minf(delta * 11.0, 1.0))
 	_land_dip = lerpf(_land_dip, 0.0, minf(delta * 12.0, 1.0))
@@ -1293,7 +1428,8 @@ func _update_camera_and_viewmodel(delta: float) -> void:
 		reload_pos = Vector3(-0.03 * arc, -0.045 * arc, 0.02 * arc)
 
 	var melee_dip: Vector3 = Vector3(0.0, -0.22, 0.08) if _melee_anim_timer > 0.0 else Vector3.ZERO
-	var target_pos: Vector3 = WEAPON_BASE_POS + Vector3(bob_x + _sway_offset.x, bob_y + _sway_offset.y + _land_dip, recoil_z) + sprint_offset + reload_pos + melee_dip
+	var base_weapon_pos: Vector3 = WEAPON_BASE_POS.lerp(WEAPON_ADS_POS, _ads_blend)
+	var target_pos: Vector3 = base_weapon_pos + Vector3(bob_x + _sway_offset.x, bob_y + _sway_offset.y + _land_dip, recoil_z) + sprint_offset + reload_pos + melee_dip
 	_weapon_pivot.position = _weapon_pivot.position.lerp(target_pos, minf(delta * 20.0, 1.0))
 
 	var target_rot := Vector3(recoil_pitch, 0.0, -_sway_offset.x * 2.4) + sprint_rot + reload_rot
@@ -1314,9 +1450,15 @@ func _update_health_regen(delta: float) -> void:
 
 func _on_weapon_fired(pitch_kick: float, yaw_kick: float, spread_kick: float) -> void:
 	_fire_anim_timer = 0.16
-	_recoil_pitch_offset = minf(_recoil_pitch_offset + pitch_kick, deg_to_rad(10.0))
+	# Clean snappy recoil impulse with smooth spring follow-through
+	_recoil_pitch_offset = minf(_recoil_pitch_offset + pitch_kick * 0.65, deg_to_rad(10.5))
+	_recoil_pitch_vel = minf(_recoil_pitch_vel + pitch_kick * 7.5, deg_to_rad(36.0))
 	_recoil_yaw_offset = clampf(_recoil_yaw_offset + yaw_kick, deg_to_rad(-4.0), deg_to_rad(4.0))
+	_recoil_roll_offset = clampf(_recoil_roll_offset + yaw_kick * 1.35, deg_to_rad(-2.8), deg_to_rad(2.8))
 	_crosshair_kick = minf(_crosshair_kick + spread_kick, 1.8)
+	if _current_weapon != null and is_instance_valid(_current_weapon):
+		var punch: float = _current_weapon.get_shot_fov_punch()
+		_shot_fov_punch = minf(_shot_fov_punch + punch * 0.65, 3.8)
 
 
 func _on_weapon_network_shot_fired(payload: Dictionary) -> void:

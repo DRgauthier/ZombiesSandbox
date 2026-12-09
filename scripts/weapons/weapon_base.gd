@@ -64,6 +64,10 @@ var _ammo_initialized: bool = false
 var recoil_offset_z: float = 0.0
 var recoil_rot_x: float = 0.0
 
+# Last hit metadata for HUD damage numbers & armored hitmarker feedback
+var last_hit_world_pos: Vector3 = Vector3.ZERO
+var last_hit_armor: bool = false
+
 # Optional viewmodel child references populated by subclasses
 var _muzzle_point: Marker3D
 var _muzzle_flash_mesh: Node3D
@@ -297,7 +301,20 @@ func start_reload() -> bool:
 	return true
 
 
-func try_fire(camera: Camera3D, move_factor: float) -> bool:
+func get_shot_fov_punch() -> float:
+	var punch: float = 0.55
+	if pellets_per_shot > 1 or is_wonder_weapon or damage >= 80.0:
+		punch = 2.4
+	elif camera_recoil_pitch_deg >= 2.2:
+		punch = 1.5
+	elif camera_recoil_pitch_deg >= 1.5:
+		punch = 0.95
+	if pack_a_punch_tier > 0:
+		punch += 0.65
+	return clampf(punch, 0.45, 3.4)
+
+
+func try_fire(camera: Camera3D, move_factor: float, spread_multiplier: float = 1.0) -> bool:
 	if is_reloading or _fire_cooldown > 0.0:
 		return false
 
@@ -325,11 +342,12 @@ func try_fire(camera: Camera3D, move_factor: float) -> bool:
 	_on_weapon_fired()
 
 	# Raycast hit detection + tracer (+ shotgun pellets / Wonder Weapon splash & chain / Elemental AAT)
-	_perform_hitscan(camera, move_factor)
+	_perform_hitscan(camera, move_factor, spread_multiplier)
 
-	var pitch_kick: float = deg_to_rad(camera_recoil_pitch_deg * _rng.randf_range(0.88, 1.15))
-	var yaw_kick: float = deg_to_rad(_rng.randf_range(-camera_recoil_yaw_deg, camera_recoil_yaw_deg))
-	fired.emit(pitch_kick, yaw_kick, 1.0)
+	var recoil_scale: float = lerpf(0.74, 1.0, clampf(spread_multiplier, 0.0, 1.0))
+	var pitch_kick: float = deg_to_rad(camera_recoil_pitch_deg * recoil_scale * _rng.randf_range(0.88, 1.15))
+	var yaw_kick: float = deg_to_rad(_rng.randf_range(-camera_recoil_yaw_deg, camera_recoil_yaw_deg) * recoil_scale)
+	fired.emit(pitch_kick, yaw_kick, recoil_scale)
 
 	return true
 
@@ -352,7 +370,7 @@ func _finish_reload() -> void:
 	ammo_changed.emit(current_mag, current_reserve)
 
 
-func _perform_hitscan(camera: Camera3D, move_factor: float) -> void:
+func _perform_hitscan(camera: Camera3D, move_factor: float, spread_multiplier: float = 1.0) -> void:
 	var world_3d: World3D = get_world_3d()
 	if world_3d == null or camera == null:
 		return
@@ -365,7 +383,7 @@ func _perform_hitscan(camera: Camera3D, move_factor: float) -> void:
 	var tracer_start: Vector3 = _muzzle_point.global_position if _muzzle_point != null else (origin + forward * 0.45 - up * 0.12 + right * 0.14)
 
 	var pellets: int = maxi(pellets_per_shot, 1)
-	var base_spread: float = hip_spread_rad + move_spread_rad * clampf(move_factor, 0.0, 1.5)
+	var base_spread: float = (hip_spread_rad + move_spread_rad * clampf(move_factor, 0.0, 1.5)) * clampf(spread_multiplier, 0.25, 1.5)
 	var per_pellet_dmg: float = damage / float(pellets) if pellets > 1 else damage
 
 	var is_mp: bool = NetworkManager != null and NetworkManager.is_multiplayer_active()
@@ -373,7 +391,7 @@ func _perform_hitscan(camera: Camera3D, move_factor: float) -> void:
 	var first_tracer_end: Vector3 = origin + forward * range_meters
 
 	# Aggregate per-zombie outcomes across pellets so a shotgun blast awards accurate hit/kill points
-	var hit_zombies: Dictionary = {} # ZombieEnemy -> { "is_head": bool, "is_kill": bool, "damage": float, "pos": Vector3 }
+	var hit_zombies: Dictionary = {} # ZombieEnemy -> { "is_head": bool, "is_kill": bool, "is_armor": bool, "damage": float, "pos": Vector3 }
 
 	for p_idx in range(pellets):
 		var total_spread: float = base_spread + pellet_spread_rad
@@ -407,20 +425,23 @@ func _perform_hitscan(camera: Camera3D, move_factor: float) -> void:
 			elif collider is ZombieHitbox:
 				var hitbox := collider as ZombieHitbox
 				var z_node: Node3D = hitbox.owner_zombie
-				var result: Dictionary = hitbox.apply_hit(per_pellet_dmg, hit_pos, hit_normal)
+				var result: Dictionary = hitbox.apply_hit(per_pellet_dmg, hit_pos, hit_normal, pack_a_punch_tier)
 				if result.get("hit", false):
-					var is_head: bool = result.get("is_headshot", false)
-					var is_kill: bool = result.get("is_kill", false)
-					var dealt: float = result.get("damage", per_pellet_dmg)
-					_spawn_impact_burst(hit_pos, Color(1.0, 0.72, 0.20) if is_head else Color(0.88, 0.22, 0.16), 0.14 if is_head else 0.10)
+					var is_head: bool = bool(result.get("is_headshot", false))
+					var is_kill: bool = bool(result.get("is_kill", false))
+					var is_armor: bool = bool(result.get("armor_hit", false))
+					var dealt: float = float(result.get("damage", per_pellet_dmg))
+					var burst_col: Color = Color(1.0, 0.72, 0.20) if is_head else (Color(0.62, 0.82, 1.0) if is_armor else Color(0.88, 0.22, 0.16))
+					_spawn_impact_burst(hit_pos, burst_col, 0.14 if is_head else 0.10)
 
 					if z_node != null:
 						if not hit_zombies.has(z_node):
-							hit_zombies[z_node] = {"is_head": is_head, "is_kill": is_kill, "damage": dealt, "pos": hit_pos}
+							hit_zombies[z_node] = {"is_head": is_head, "is_kill": is_kill, "is_armor": is_armor, "damage": dealt, "pos": hit_pos}
 						else:
 							var entry: Dictionary = hit_zombies[z_node]
 							entry["is_head"] = bool(entry["is_head"]) or is_head
 							entry["is_kill"] = bool(entry["is_kill"]) or is_kill
+							entry["is_armor"] = bool(entry["is_armor"]) or is_armor
 							entry["damage"] = float(entry["damage"]) + dealt
 							entry["pos"] = hit_pos
 
@@ -462,16 +483,22 @@ func _perform_hitscan(camera: Camera3D, move_factor: float) -> void:
 		var entry: Dictionary = hit_zombies[z_key]
 		var is_head: bool = bool(entry["is_head"])
 		var is_kill: bool = bool(entry["is_kill"])
+		var is_armor: bool = bool(entry["is_armor"]) and (not is_head)
 		var dealt: float = float(entry["damage"])
 		var hit_pos: Vector3 = entry["pos"]
 
 		if is_head and not played_head_ping:
-			AudioManager.play_headshot_ping()
+			AudioManager.play_headshot_ping(hit_pos)
 			played_head_ping = true
+		elif is_armor and not played_hitmarker:
+			AudioManager.play_armor_hit(hit_pos)
+			played_hitmarker = true
 		elif not is_head and not played_hitmarker:
 			AudioManager.play_hitmarker()
 			played_hitmarker = true
 
+		last_hit_world_pos = hit_pos
+		last_hit_armor = is_armor
 		hit_confirmed.emit(is_head, is_kill, dealt)
 
 		if elemental_mod != &"" and z_key is ZombieEnemy and is_instance_valid(z_key):
@@ -513,8 +540,10 @@ func _apply_splash_damage(blast_pos: Vector3, exclude_zombie: Node3D) -> void:
 		var dist: float = blast_pos.distance_to(z_center)
 		if dist <= splash_radius:
 			var falloff: float = lerpf(0.85, 0.35, clampf(dist / maxf(splash_radius, 0.1), 0.0, 1.0))
-			var res: Dictionary = z.receive_damage(damage * falloff, 1.0, false, blast_pos, (blast_pos - z_center).normalized())
+			var res: Dictionary = z.receive_damage(damage * falloff, 1.0, false, blast_pos, (blast_pos - z_center).normalized(), 1, pack_a_punch_tier)
 			if res.get("hit", false):
+				last_hit_world_pos = z_center
+				last_hit_armor = bool(res.get("armor_hit", false))
 				hit_confirmed.emit(false, bool(res.get("is_kill", false)), float(res.get("damage", 0.0)))
 
 
@@ -543,8 +572,10 @@ func _apply_chain_lightning(source_zombie: ZombieEnemy, origin_pos: Vector3, max
 		var target_pos: Vector3 = target_z.global_position + Vector3(0.0, 1.15, 0.0)
 		_spawn_arc_beam(prev_pos, target_pos, Color(0.28, 0.94, 1.0))
 		target_z.apply_shock(1.5, 0.0)
-		var res: Dictionary = target_z.receive_damage(arc_dmg, 1.0, false, target_pos, Vector3.UP)
+		var res: Dictionary = target_z.receive_damage(arc_dmg, 1.0, false, target_pos, Vector3.UP, 1, pack_a_punch_tier)
 		if res.get("hit", false):
+			last_hit_world_pos = target_pos
+			last_hit_armor = bool(res.get("armor_hit", false))
 			hit_confirmed.emit(false, bool(res.get("is_kill", false)), float(res.get("damage", 0.0)))
 		prev_pos = target_pos
 

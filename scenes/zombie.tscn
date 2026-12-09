@@ -27,6 +27,18 @@ properties/6/replication_mode = 2
 properties/7/path = NodePath(":sync_status_mask")
 properties/7/spawn = true
 properties/7/replication_mode = 2
+properties/8/path = NodePath(":sync_archetype")
+properties/8/spawn = true
+properties/8/replication_mode = 2
+properties/9/path = NodePath(":sync_armor_intact")
+properties/9/spawn = true
+properties/9/replication_mode = 2
+properties/10/path = NodePath(":sync_fuse_ratio")
+properties/10/spawn = true
+properties/10/replication_mode = 1
+properties/11/path = NodePath(":sync_special_state")
+properties/11/spawn = true
+properties/11/replication_mode = 2
 
 [node name="Zombie" type="CharacterBody3D"]
 collision_layer = 4

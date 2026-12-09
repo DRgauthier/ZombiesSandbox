@@ -1,13 +1,22 @@
 extends Node
 
-## Procedural sound effects synthesizer (Autoload: AudioManager).
-## Generates all Milestone 1 SFX in GDScript and plays them via AudioStreamGenerator
-## with zero external audio assets.
+## Procedural sound effects & dynamic music synthesizer (Autoload: AudioManager).
+## Generates all combat SFX, 3D positional zombie cues, and phase-based dynamic
+## music/ambience via AudioStreamGenerator with zero external audio assets.
+## Automatically becomes a lightweight no-op on headless dedicated servers.
+
+enum MusicState {
+	SILENT,
+	CALM_INTERMISSION,
+	ACTIVE_WAVE,
+	EXTRACTION_EVAC,
+}
 
 const SAMPLE_RATE: float = 22050.0
 const STREAM_BUFFER_LENGTH: float = 0.20
-const POOL_2D_SIZE: int = 12
-const POOL_3D_SIZE: int = 10
+const MUSIC_BUFFER_LENGTH: float = 0.26
+const POOL_2D_SIZE: int = 14
+const POOL_3D_SIZE: int = 16
 
 class SynthVoice:
 	var player: Node
@@ -16,10 +25,24 @@ class SynthVoice:
 	var tail_frames: int = 0
 	var active: bool = false
 
+var _is_headless: bool = false
 var _voices_2d: Array[SynthVoice] = []
 var _voices_3d: Array[SynthVoice] = []
 var _next_2d_idx: int = 0
 var _next_3d_idx: int = 0
+
+# Dynamic music / ambience synthesizer state
+var _music_state: MusicState = MusicState.SILENT
+var _music_player: AudioStreamPlayer
+var _music_sample_index: int = 0
+var _music_w_calm: float = 0.0
+var _music_w_wave: float = 0.0
+var _music_w_evac: float = 0.0
+var _music_noise_lp: float = 0.0
+var _music_pad_phase_a: float = 0.0
+var _music_pad_phase_b: float = 0.0
+var _music_bass_phase: float = 0.0
+var _music_lead_phase: float = 0.0
 
 var _rng := RandomNumberGenerator.new()
 
@@ -79,28 +102,63 @@ var _buf_powerup_max_ammo: PackedVector2Array
 var _buf_powerup_insta_kill: PackedVector2Array
 var _buf_powerup_nuke: PackedVector2Array
 
+# Milestone 6 positional elite & combat feedback SFX buffers
+var _buf_zombie_attack: PackedVector2Array
+var _buf_runner_alert: PackedVector2Array
+var _buf_volatile_fuse: PackedVector2Array
+var _buf_volatile_explosion: PackedVector2Array
+var _buf_brute_bellow: PackedVector2Array
+var _buf_brute_slam: PackedVector2Array
+var _buf_brute_death: PackedVector2Array
+var _buf_armor_hit: PackedVector2Array
+var _buf_armor_break: PackedVector2Array
+var _buf_spitter_alert: PackedVector2Array
+var _buf_acid_spit: PackedVector2Array
+var _buf_acid_splat: PackedVector2Array
+var _buf_heartbeat: PackedVector2Array
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_rng.randomize()
+	_is_headless = (DisplayServer.get_name() == "headless")
+	if _is_headless:
+		set_process(false)
+		return
 	_build_voice_pools()
+	_build_music_player()
 	_presynthesize_sfx()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if _is_headless:
+		return
 	_service_voice_pool(_voices_2d)
 	_service_voice_pool(_voices_3d)
+	_service_music_stream(delta)
+
+
+func set_music_state(new_state: MusicState) -> void:
+	_music_state = new_state
+	if _is_headless:
+		return
+	if _music_player != null and not _music_player.playing and new_state != MusicState.SILENT:
+		_music_player.play()
+
+
+func get_music_state() -> MusicState:
+	return _music_state
 
 
 func play_gunshot() -> void:
-	if _buf_gunshot.is_empty():
+	if _is_headless or _buf_gunshot.is_empty():
 		return
 	var variant: PackedVector2Array = _buf_gunshot[_rng.randi() % _buf_gunshot.size()]
 	_trigger_2d(variant, -2.5)
 
 
 func play_revolver_shot() -> void:
-	if _buf_revolver_shot.is_empty():
+	if _is_headless or _buf_revolver_shot.is_empty():
 		return
 	var variant: PackedVector2Array = _buf_revolver_shot[_rng.randi() % _buf_revolver_shot.size()]
 	_trigger_2d(variant, -1.0)
@@ -118,8 +176,14 @@ func play_hitmarker() -> void:
 	_trigger_2d(_buf_hitmarker, -3.5)
 
 
-func play_headshot_ping() -> void:
-	_trigger_2d(_buf_headshot, -2.0)
+func play_headshot_ping(world_pos: Vector3 = Vector3.ZERO) -> void:
+	_trigger_2d(_buf_headshot, -1.8)
+	if world_pos != Vector3.ZERO:
+		_trigger_3d(_buf_headshot, world_pos, -5.5, 24.0)
+
+
+func play_heartbeat() -> void:
+	_trigger_2d(_buf_heartbeat, -4.5)
 
 
 func play_player_hit() -> void:
@@ -197,14 +261,98 @@ func play_explosion(world_pos: Vector3) -> void:
 
 
 func play_zombie_groan(world_pos: Vector3) -> void:
-	if _buf_zombie_groans.is_empty():
+	if _is_headless or _buf_zombie_groans.is_empty():
 		return
 	var variant: PackedVector2Array = _buf_zombie_groans[_rng.randi() % _buf_zombie_groans.size()]
 	_trigger_3d(variant, world_pos, -4.0, 28.0)
 
 
-func play_zombie_death(world_pos: Vector3) -> void:
-	_trigger_3d(_buf_zombie_death, world_pos, -4.0, 26.0)
+func play_zombie_alert(world_pos: Vector3, archetype: int = 0) -> void:
+	if _is_headless:
+		return
+	match archetype:
+		1: # Volatile Runner screech / ember rush
+			_trigger_3d(_buf_runner_alert, world_pos, -1.5, 36.0)
+		2: # Armored Brute deep metallic bellow
+			_trigger_3d(_buf_brute_bellow, world_pos, 0.0, 42.0)
+		3: # Acid Spitter hissing rattle
+			_trigger_3d(_buf_spitter_alert, world_pos, -2.0, 34.0)
+		_:
+			play_zombie_groan(world_pos)
+
+
+func play_zombie_attack(world_pos: Vector3, archetype: int = 0) -> void:
+	if _is_headless:
+		return
+	match archetype:
+		1:
+			_trigger_3d(_buf_runner_alert, world_pos, -2.5, 30.0)
+		2:
+			_trigger_3d(_buf_brute_bellow, world_pos, -1.5, 34.0)
+		3:
+			_trigger_3d(_buf_acid_spit, world_pos, -1.5, 36.0)
+		_:
+			_trigger_3d(_buf_zombie_attack, world_pos, -3.0, 24.0)
+
+
+func play_zombie_death(world_pos: Vector3, archetype: int = 0) -> void:
+	if _is_headless:
+		return
+	match archetype:
+		2: # Armored Brute heavy collapse
+			_trigger_3d(_buf_brute_death, world_pos, -1.5, 36.0)
+		3: # Acid Spitter wet pop + death
+			_trigger_3d(_buf_acid_splat, world_pos, -3.0, 30.0)
+			_trigger_3d(_buf_zombie_death, world_pos, -4.5, 26.0)
+		_:
+			_trigger_3d(_buf_zombie_death, world_pos, -4.0, 26.0)
+
+
+func play_armor_hit(world_pos: Vector3 = Vector3.ZERO) -> void:
+	if _is_headless:
+		return
+	_trigger_2d(_buf_armor_hit, -3.5)
+	if world_pos != Vector3.ZERO:
+		_trigger_3d(_buf_armor_hit, world_pos, -2.0, 32.0)
+
+
+func play_armor_break(world_pos: Vector3) -> void:
+	if _is_headless:
+		return
+	_trigger_3d(_buf_armor_break, world_pos, 0.0, 38.0)
+	_trigger_2d(_buf_armor_break, -6.0)
+
+
+func play_volatile_fuse(world_pos: Vector3) -> void:
+	if _is_headless:
+		return
+	_trigger_3d(_buf_volatile_fuse, world_pos, -1.0, 34.0)
+
+
+func play_volatile_explosion(world_pos: Vector3) -> void:
+	if _is_headless:
+		return
+	_trigger_3d(_buf_volatile_explosion, world_pos, 1.0, 46.0)
+	_trigger_2d(_buf_volatile_explosion, -7.5)
+
+
+func play_brute_slam(world_pos: Vector3) -> void:
+	if _is_headless:
+		return
+	_trigger_3d(_buf_brute_slam, world_pos, 1.0, 44.0)
+	_trigger_2d(_buf_brute_slam, -8.5)
+
+
+func play_acid_spit(world_pos: Vector3) -> void:
+	if _is_headless:
+		return
+	_trigger_3d(_buf_acid_spit, world_pos, -1.5, 36.0)
+
+
+func play_acid_splat(world_pos: Vector3) -> void:
+	if _is_headless:
+		return
+	_trigger_3d(_buf_acid_splat, world_pos, -2.0, 32.0)
 
 
 func play_melee_swing() -> void:
@@ -216,14 +364,14 @@ func play_melee_hit() -> void:
 
 
 func play_rifle_shot() -> void:
-	if _buf_rifle_shot.is_empty():
+	if _is_headless or _buf_rifle_shot.is_empty():
 		return
 	var variant: PackedVector2Array = _buf_rifle_shot[_rng.randi() % _buf_rifle_shot.size()]
 	_trigger_2d(variant, -1.5)
 
 
 func play_smg_shot() -> void:
-	if _buf_smg_shot.is_empty():
+	if _is_headless or _buf_smg_shot.is_empty():
 		return
 	var variant: PackedVector2Array = _buf_smg_shot[_rng.randi() % _buf_smg_shot.size()]
 	_trigger_2d(variant, -3.0)
@@ -377,8 +525,130 @@ func _build_voice_pools() -> void:
 		_voices_3d.append(voice3)
 
 
+func _build_music_player() -> void:
+	_music_player = AudioStreamPlayer.new()
+	_music_player.name = "DynamicMusicPlayer"
+	var gen := AudioStreamGenerator.new()
+	gen.mix_rate = SAMPLE_RATE
+	gen.buffer_length = MUSIC_BUFFER_LENGTH
+	_music_player.stream = gen
+	_music_player.bus = &"Master"
+	_music_player.volume_db = -11.5
+	add_child(_music_player)
+	_music_player.play()
+
+
+func _service_music_stream(delta: float) -> void:
+	if _music_player == null:
+		return
+	var target_calm: float = 1.0 if _music_state == MusicState.CALM_INTERMISSION else 0.0
+	var target_wave: float = 1.0 if _music_state == MusicState.ACTIVE_WAVE else 0.0
+	var target_evac: float = 1.0 if _music_state == MusicState.EXTRACTION_EVAC else 0.0
+
+	var fade_rate: float = minf(delta * 0.85, 1.0)
+	_music_w_calm = lerpf(_music_w_calm, target_calm, fade_rate)
+	_music_w_wave = lerpf(_music_w_wave, target_wave, fade_rate)
+	_music_w_evac = lerpf(_music_w_evac, target_evac, fade_rate)
+
+	if _music_w_calm < 0.002 and _music_w_wave < 0.002 and _music_w_evac < 0.002 and _music_state == MusicState.SILENT:
+		if _music_player.playing:
+			_music_player.stop()
+		return
+
+	if not _music_player.playing:
+		_music_player.play()
+
+	var pb_variant: Variant = _music_player.get_stream_playback()
+	if not (pb_variant is AudioStreamGeneratorPlayback):
+		return
+	var pb := pb_variant as AudioStreamGeneratorPlayback
+	var available: int = pb.get_frames_available()
+	if available <= 0:
+		return
+
+	# Keep each frame's synth chunk bounded so frame times stay rock-solid
+	var frames_to_gen: int = mini(available, 2048)
+	var chunk := PackedVector2Array()
+	chunk.resize(frames_to_gen)
+
+	# D minor / Phrygian bass sequence frequencies
+	var wave_notes: Array[float] = [73.42, 73.42, 87.31, 73.42, 65.41, 73.42, 82.41, 73.42]
+	var evac_notes: Array[float] = [73.42, 73.42, 98.00, 92.50, 87.31, 87.31, 82.41, 77.78]
+	var inv_sr: float = 1.0 / SAMPLE_RATE
+
+	for i in range(frames_to_gen):
+		var t: float = float(_music_sample_index) * inv_sr
+		_music_sample_index += 1
+		var sample_l: float = 0.0
+		var sample_r: float = 0.0
+
+		# 1) Calm / Intermission atmospheric wind + dark D-minor drone pad
+		if _music_w_calm > 0.003:
+			var white: float = _rng.randf_range(-1.0, 1.0)
+			_music_noise_lp = lerpf(_music_noise_lp, white, 0.014)
+			var wind_swell: float = 0.55 + 0.45 * sin(TAU * 0.09 * t)
+			var wind: float = _music_noise_lp * wind_swell * 0.24
+
+			_music_pad_phase_a += TAU * (73.42 + sin(TAU * 0.14 * t) * 0.25) * inv_sr
+			_music_pad_phase_b += TAU * (110.00 + cos(TAU * 0.11 * t) * 0.30) * inv_sr
+			var pad: float = (sin(_music_pad_phase_a) * 0.28 + sin(_music_pad_phase_b) * 0.18 + sin(_music_pad_phase_a * 2.378) * 0.08) * (0.65 + 0.35 * sin(TAU * 0.18 * t))
+			var calm_sig: float = (wind + pad) * _music_w_calm
+			sample_l += calm_sig * 0.96
+			sample_r += calm_sig * 1.04
+
+		# 2) Active Wave / Horde driving 112 BPM dark synth bass & tension pulse
+		if _music_w_wave > 0.003:
+			var step_dur: float = 60.0 / 112.0 * 0.5 # 8th note
+			var step_idx: int = int(floor(t / step_dur)) % wave_notes.size()
+			var step_local: float = fmod(t, step_dur)
+			var bass_env: float = minf(step_local / 0.012, 1.0) * exp(-step_local * 5.8)
+			var bass_f: float = wave_notes[step_idx]
+			_music_bass_phase += TAU * bass_f * inv_sr
+			var saw_b: float = (fmod(_music_bass_phase / TAU, 1.0) * 2.0 - 1.0) * 0.28
+			var sub_b: float = sin(_music_bass_phase) * 0.44
+			var bass_sig: float = (saw_b + sub_b) * bass_env
+
+			# Low kick thump on beats 0 and 4
+			var beat_local: float = fmod(t, step_dur * 2.0)
+			var kick_env: float = exp(-beat_local * 18.0)
+			var kick_sig: float = sin(TAU * (85.0 * exp(-beat_local * 16.0) + 38.0) * beat_local) * kick_env * 0.36
+
+			var wave_sig: float = (bass_sig * 0.62 + kick_sig * 0.52) * _music_w_wave
+			sample_l += wave_sig
+			sample_r += wave_sig
+
+		# 3) Bus Extraction / Evac urgent 136 BPM industrial synthwave drive
+		if _music_w_evac > 0.003:
+			var e_step: float = 60.0 / 136.0 * 0.5
+			var e_idx: int = int(floor(t / e_step)) % evac_notes.size()
+			var e_local: float = fmod(t, e_step)
+			var e_env: float = minf(e_local / 0.008, 1.0) * exp(-e_local * 7.2)
+			var e_freq: float = evac_notes[e_idx]
+			_music_bass_phase += TAU * e_freq * inv_sr
+			var e_bass: float = (sin(_music_bass_phase) * 0.48 + (fmod(_music_bass_phase / TAU, 1.0) * 2.0 - 1.0) * 0.30) * e_env
+
+			# Urgent upper octave ostinato pulse
+			var lead_f: float = e_freq * (4.0 if (e_idx % 2 == 0) else 3.0)
+			_music_lead_phase += TAU * lead_f * inv_sr
+			var lead_sig: float = sin(_music_lead_phase) * exp(-e_local * 11.0) * 0.22
+
+			# Driving four-on-the-floor kick
+			var e_beat: float = fmod(t, e_step * 2.0)
+			var e_kick: float = sin(TAU * (105.0 * exp(-e_beat * 20.0) + 40.0) * e_beat) * exp(-e_beat * 20.0) * 0.44
+
+			var evac_sig: float = (e_bass * 0.64 + lead_sig + e_kick * 0.55) * _music_w_evac
+			sample_l += evac_sig * (0.94 + 0.06 * sin(TAU * 0.5 * t))
+			sample_r += evac_sig * (0.94 - 0.06 * sin(TAU * 0.5 * t))
+
+		sample_l = tanh(sample_l * 1.15) * 0.55
+		sample_r = tanh(sample_r * 1.15) * 0.55
+		chunk[i] = Vector2(sample_l, sample_r)
+
+	pb.push_buffer(chunk)
+
+
 func _trigger_2d(samples: PackedVector2Array, volume_db: float) -> void:
-	if samples.is_empty():
+	if _is_headless or samples.is_empty() or _voices_2d.is_empty():
 		return
 	var voice: SynthVoice = _voices_2d[_next_2d_idx]
 	_next_2d_idx = (_next_2d_idx + 1) % _voices_2d.size()
@@ -390,7 +660,7 @@ func _trigger_2d(samples: PackedVector2Array, volume_db: float) -> void:
 
 
 func _trigger_3d(samples: PackedVector2Array, world_pos: Vector3, volume_db: float, max_dist: float) -> void:
-	if samples.is_empty():
+	if _is_headless or samples.is_empty() or _voices_3d.is_empty():
 		return
 	var voice: SynthVoice = _voices_3d[_next_3d_idx]
 	_next_3d_idx = (_next_3d_idx + 1) % _voices_3d.size()
@@ -520,6 +790,21 @@ func _presynthesize_sfx() -> void:
 	_buf_powerup_insta_kill = _synth_powerup_insta_kill()
 	_buf_powerup_nuke = _synth_powerup_nuke()
 
+	# Milestone 6 elite & combat polish SFX
+	_buf_zombie_attack = _synth_zombie_attack()
+	_buf_runner_alert = _synth_runner_alert()
+	_buf_volatile_fuse = _synth_volatile_fuse()
+	_buf_volatile_explosion = _synth_volatile_explosion()
+	_buf_brute_bellow = _synth_brute_bellow()
+	_buf_brute_slam = _synth_brute_slam()
+	_buf_brute_death = _synth_brute_death()
+	_buf_armor_hit = _synth_armor_hit()
+	_buf_armor_break = _synth_armor_break()
+	_buf_spitter_alert = _synth_spitter_alert()
+	_buf_acid_spit = _synth_acid_spit()
+	_buf_acid_splat = _synth_acid_splat()
+	_buf_heartbeat = _synth_heartbeat()
+
 
 func _synth_gunshot(pitch_scale: float) -> PackedVector2Array:
 	var duration: float = 0.24
@@ -634,14 +919,19 @@ func _synth_headshot_ping() -> PackedVector2Array:
 	var out := PackedVector2Array()
 	out.resize(total)
 
+	var lp: float = 0.0
 	for i in range(total):
 		var t: float = float(i) / SAMPLE_RATE
-		# Crisp impact crunch at t=0 + shimmering metallic helmet dink overtones
-		var crunch: float = _rng.randf_range(-1.0, 1.0) * exp(-t * 95.0) * 0.45
-		var ping1: float = sin(TAU * 1980.0 * t) * exp(-t * 14.0) * 0.52
-		var ping2: float = sin(TAU * 3180.0 * t) * exp(-t * 19.0) * 0.34
-		var ping3: float = sin(TAU * 4740.0 * t) * exp(-t * 28.0) * 0.22
-		var s: float = tanh((crunch + ping1 + ping2 + ping3) * 1.15) * 0.85
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, 0.34)
+		# Crisp visceral crunch transient + wet bone snap at t=0..0.05s
+		var crunch: float = (white * exp(-t * 82.0) * 0.56 + lp * exp(-t * 42.0) * 0.42)
+		var snap: float = sin(TAU * (520.0 * exp(-t * 28.0) + 140.0) * t) * exp(-t * 46.0) * 0.50
+		# Shimmering metallic critical dink overtones
+		var ping1: float = sin(TAU * 2040.0 * t) * exp(-t * 14.5) * 0.48
+		var ping2: float = sin(TAU * 3240.0 * t) * exp(-t * 20.0) * 0.32
+		var ping3: float = sin(TAU * 4860.0 * t) * exp(-t * 28.0) * 0.20
+		var s: float = tanh((crunch + snap + ping1 + ping2 + ping3) * 1.22) * 0.88
 		out[i] = Vector2(s, s)
 	return out
 
@@ -1550,6 +1840,280 @@ func _synth_powerup_nuke() -> PackedVector2Array:
 		var rumble: float = lp * exp(-t * 1.65) * 0.85
 		var shimmer: float = sin(TAU * (880.0 * exp(-t * 1.2) + 220.0) * t) * exp(-t * 2.8) * 0.22
 		var s: float = tanh((crack + boom + rumble + shimmer) * 1.45) * 0.90
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_zombie_attack() -> PackedVector2Array:
+	var duration: float = 0.28
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var env: float = minf(t / 0.015, 1.0) * exp(-t * 9.5)
+		var freq: float = 165.0 - 65.0 * (t / duration)
+		phase += TAU * maxf(freq, 55.0) / SAMPLE_RATE
+		var rasp: float = (fmod(phase / TAU, 1.0) * 2.0 - 1.0) * 0.55
+		lp = lerpf(lp, _rng.randf_range(-1.0, 1.0), 0.24)
+		var s: float = tanh((rasp + lp * 0.65) * 1.5) * env * 0.80
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_runner_alert() -> PackedVector2Array:
+	# High-pitched fiery volatile screech + ember crackle telegraph
+	var duration: float = 0.44
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var u: float = t / duration
+		var env: float = minf(u * 10.0, 1.0) * (1.0 - u)
+		var freq: float = lerpf(320.0, 680.0, sin(u * PI * 0.7)) + sin(TAU * 34.0 * t) * 28.0
+		phase += TAU * freq / SAMPLE_RATE
+		var screech: float = (fmod(phase / TAU, 1.0) * 2.0 - 1.0) * 0.52 + sin(phase * 1.5) * 0.30
+		var sizzle: float = _rng.randf_range(-1.0, 1.0) * 0.25
+		var s: float = tanh((screech + sizzle) * 1.35) * env * 0.78
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_volatile_fuse() -> PackedVector2Array:
+	# Rising unstable volatile whine + hissing ember pressure
+	var duration: float = 0.62
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var u: float = t / duration
+		var env: float = 0.35 + 0.65 * u
+		var freq: float = lerpf(240.0, 1280.0, u * u)
+		phase += TAU * freq / SAMPLE_RATE
+		var whine: float = sin(phase) * 0.42 + sin(phase * 2.0) * 0.18
+		var hiss: float = _rng.randf_range(-1.0, 1.0) * (0.30 + 0.35 * u)
+		var pulse: float = 0.65 + 0.35 * sin(TAU * lerpf(6.0, 22.0, u) * t)
+		var s: float = tanh((whine + hiss) * env * pulse * 1.25) * 0.80
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_volatile_explosion() -> PackedVector2Array:
+	# Fiery ember pop + concussive blast wave
+	var duration: float = 0.88
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, 0.14)
+		var freq: float = 165.0 * exp(-t * 9.5) + 34.0
+		phase += TAU * freq / SAMPLE_RATE
+		var boom: float = sin(phase) * exp(-t * 4.2) * 0.92
+		var crackle: float = white * exp(-t * 16.0) * 0.72
+		var fire_tail: float = lp * exp(-t * 3.8) * 0.65
+		var s: float = tanh((boom + crackle + fire_tail) * 1.5) * 0.90
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_brute_bellow() -> PackedVector2Array:
+	# Deep guttural heavy armored brute roar
+	var duration: float = 0.72
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var u: float = t / duration
+		var env: float = pow(maxf(sin(PI * u), 0.0), 0.65)
+		var freq: float = lerpf(66.0, 44.0, u) + sin(TAU * 14.0 * t) * 4.5
+		phase += TAU * freq / SAMPLE_RATE
+		var saw: float = (fmod(phase / TAU, 1.0) * 2.0 - 1.0) * 0.55
+		var sub: float = sin(phase * 0.5) * 0.50
+		lp = lerpf(lp, saw + sub + _rng.randf_range(-0.35, 0.35), 0.16)
+		var s: float = tanh(lp * 2.1) * env * 0.86
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_brute_slam() -> PackedVector2Array:
+	# Seismic ground impact + concrete crunch
+	var duration: float = 0.68
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, 0.12)
+		var freq: float = 130.0 * exp(-t * 14.0) + 28.0
+		phase += TAU * freq / SAMPLE_RATE
+		var sub: float = sin(phase) * exp(-t * 4.8) * 1.0
+		var crunch: float = (white * exp(-t * 28.0) * 0.65 + lp * exp(-t * 6.5) * 0.60)
+		var s: float = tanh((sub + crunch) * 1.55) * 0.92
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_brute_death() -> PackedVector2Array:
+	# Heavy armored body thud + metallic clatter collapse
+	var duration: float = 0.78
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, 0.14)
+		var freq: float = 78.0 * exp(-t * 3.8) + 26.0
+		phase += TAU * freq / SAMPLE_RATE
+		var groan: float = (fmod(phase / TAU, 1.0) * 2.0 - 1.0) * 0.45 * exp(-t * 2.8)
+		var thud: float = 0.0
+		if t >= 0.24:
+			var lt: float = t - 0.24
+			thud = (sin(TAU * (85.0 * exp(-lt * 12.0) + 30.0) * lt) * 0.85 + lp * 0.55) * exp(-lt * 9.0)
+			thud += sin(TAU * 680.0 * lt) * exp(-lt * 22.0) * 0.25
+		var s: float = tanh((groan + thud) * 1.45) * 0.88
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_armor_hit() -> PackedVector2Array:
+	# Sharp steel plate ricochet clang
+	var duration: float = 0.16
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var clang: float = (
+			sin(TAU * 1120.0 * t) * 0.45 +
+			sin(TAU * 1890.0 * t) * 0.35 +
+			sin(TAU * 3340.0 * t) * 0.22 +
+			_rng.randf_range(-0.4, 0.4) * exp(-t * 65.0)
+		) * exp(-t * 24.0)
+		var s: float = tanh(clang * 1.35) * 0.82
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_armor_break() -> PackedVector2Array:
+	# Heavy metallic shatter & steel plate shearing off
+	var duration: float = 0.48
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var burst: float = _rng.randf_range(-1.0, 1.0) * exp(-t * 16.0) * 0.65
+		var ring: float = (
+			sin(TAU * 780.0 * t) * 0.42 +
+			sin(TAU * 1410.0 * t) * 0.36 +
+			sin(TAU * 2640.0 * t) * 0.24
+		) * exp(-t * 8.5)
+		var shard2: float = 0.0
+		if t >= 0.12:
+			var lt: float = t - 0.12
+			shard2 = (sin(TAU * 1620.0 * lt) * 0.30 + _rng.randf_range(-0.35, 0.35)) * exp(-lt * 18.0)
+		var s: float = tanh((burst + ring + shard2) * 1.35) * 0.88
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_spitter_alert() -> PackedVector2Array:
+	# Wet bubbling corrosive hiss rattle
+	var duration: float = 0.45
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var u: float = t / duration
+		var env: float = sin(PI * u)
+		var mod: float = 0.5 + 0.5 * sin(TAU * 26.0 * t)
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, 0.32)
+		var hiss: float = (white - lp) * 0.65 * mod + sin(TAU * (420.0 + 180.0 * mod) * t) * 0.24
+		var s: float = tanh(hiss * 1.45) * env * 0.78
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_acid_spit() -> PackedVector2Array:
+	# Pressurized wet glob launch
+	var duration: float = 0.26
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var phase: float = 0.0
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var u: float = t / duration
+		var env: float = minf(u * 14.0, 1.0) * exp(-t * 10.0)
+		var freq: float = lerpf(210.0, 620.0, u)
+		phase += TAU * freq / SAMPLE_RATE
+		lp = lerpf(lp, _rng.randf_range(-1.0, 1.0), 0.25)
+		var squelch: float = sin(phase) * 0.48 + lp * 0.58
+		var s: float = tanh(squelch * 1.4) * env * 0.82
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_acid_splat() -> PackedVector2Array:
+	# Wet acid impact + corrosive bubbling sizzle
+	var duration: float = 0.52
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	var lp: float = 0.0
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, white, 0.22)
+		var splat: float = (sin(TAU * (150.0 * exp(-t * 18.0) + 55.0) * t) * 0.65 + lp * 0.65) * exp(-t * 14.0)
+		var sizzle: float = (white - lp) * exp(-t * 4.5) * (0.45 + 0.35 * sin(TAU * 38.0 * t))
+		var s: float = tanh((splat + sizzle) * 1.35) * 0.82
+		out[i] = Vector2(s, s)
+	return out
+
+
+func _synth_heartbeat() -> PackedVector2Array:
+	# Deep organic lub-dub low-health heartbeat
+	var duration: float = 0.44
+	var total: int = int(SAMPLE_RATE * duration)
+	var out := PackedVector2Array()
+	out.resize(total)
+	for i in range(total):
+		var t: float = float(i) / SAMPLE_RATE
+		var s: float = 0.0
+		# First thump ("lub") at t=0.0
+		if t < 0.16:
+			var env1: float = minf(t / 0.015, 1.0) * exp(-t * 22.0)
+			s += sin(TAU * (58.0 * exp(-t * 8.0) + 34.0) * t) * env1 * 0.90
+		# Second thump ("dub") at t=0.17s
+		if t >= 0.17 and t < 0.38:
+			var lt: float = t - 0.17
+			var env2: float = minf(lt / 0.012, 1.0) * exp(-lt * 26.0)
+			s += sin(TAU * (66.0 * exp(-lt * 9.0) + 38.0) * lt) * env2 * 0.72
+		s = tanh(s * 1.25) * 0.82
 		out[i] = Vector2(s, s)
 	return out
 

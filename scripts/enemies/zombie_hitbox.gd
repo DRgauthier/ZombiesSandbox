@@ -28,9 +28,9 @@ func is_headshot() -> bool:
 	return zone == HitZone.HEAD
 
 
-func apply_hit(base_damage: float, hit_point: Vector3, hit_normal: Vector3) -> Dictionary:
+func apply_hit(base_damage: float, hit_point: Vector3, hit_normal: Vector3, pap_tier: int = 0) -> Dictionary:
 	if owner_zombie == null or not is_instance_valid(owner_zombie):
-		return {"hit": false, "is_headshot": false, "is_kill": false, "damage": 0.0}
+		return {"hit": false, "is_headshot": false, "is_kill": false, "damage": 0.0, "armor_hit": false, "armor_broken": false}
 	if owner_zombie.has_method("receive_damage"):
-		return owner_zombie.call("receive_damage", base_damage, damage_multiplier, is_headshot(), hit_point, hit_normal)
-	return {"hit": false, "is_headshot": false, "is_kill": false, "damage": 0.0}
+		return owner_zombie.call("receive_damage", base_damage, damage_multiplier, is_headshot(), hit_point, hit_normal, 1, pap_tier)
+	return {"hit": false, "is_headshot": false, "is_kill": false, "damage": 0.0, "armor_hit": false, "armor_broken": false}

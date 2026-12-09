@@ -32,6 +32,7 @@ var total_headshots: int = 0
 var backpack_scraps: int = 0
 var active_zone_seed: int = 0
 var active_district_name: String = ""
+var active_biome_name: String = ""
 var force_dedicated_server_mode: bool = false
 
 var _active_world_mode: GameState = GameState.HUB
@@ -105,7 +106,7 @@ func start_dedicated_server_mode(cfg: Dictionary = {}) -> Dictionary:
 
 	enter_hub()
 	print("============================================================")
-	print("[SERVER] ZombiesPC Dedicated Server v0.5.0 ONLINE")
+	print("[SERVER] ZombiesPC Dedicated Server v0.6.0 ONLINE")
 	print("[SERVER] Server Name : %s" % srv_name)
 	print("[SERVER] Local LAN IP: %s:%d (UDP)" % [NetworkManager.get_local_lan_ip(), port])
 	print("[SERVER] Max Players : %d" % slots)
@@ -193,6 +194,7 @@ func _process(delta: float) -> void:
 	if state == GameState.COMBAT and _player != null and is_instance_valid(_player) and _hud != null:
 		var reloading: bool = _bound_weapon != null and is_instance_valid(_bound_weapon) and _bound_weapon.is_reloading
 		_hud.update_crosshair(_player.get_crosshair_spread(), reloading)
+		_hud.set_acid_hazard_active(_player.is_acid_slowed())
 
 		# Update Downed & Revive HUD + hold [F] revive check
 		var hold_revive: bool = (Input.is_key_pressed(KEY_F) or Input.is_action_pressed(&"interact")) and InputHelper.is_mouse_captured()
@@ -281,7 +283,9 @@ func enter_hub() -> void:
 	_hud.set_pause_visible(false)
 	_hud.set_run_debrief_visible(false)
 	_hud.set_mode(GameHUD.HUDMode.HUB)
+	_hud.set_acid_hazard_active(false)
 	_hud.refresh_hub_profile()
+	AudioManager.set_music_state(AudioManager.MusicState.CALM_INTERMISSION)
 
 	_set_pause_mode_safe(false)
 
@@ -411,8 +415,11 @@ func _process_deploy_transition(delta: float) -> void:
 	if not _deploy_world_built:
 		_deploy_world_built = true
 		_build_procedural_combat_zone(_deploy_seed_override)
+		var sector_title: String = active_district_name
+		if not active_biome_name.is_empty():
+			sector_title = "%s  —  %s" % [active_district_name, active_biome_name]
 		_hud.show_deploy_transition(
-			active_district_name,
+			sector_title,
 			active_zone_seed,
 			_deploy_loadout_summary,
 			"SECTOR GENERATED — DROP IN IMMINENT",
@@ -445,6 +452,7 @@ func _build_procedural_combat_zone(seed_override: int = -1, custom_bus_call_time
 	_world_container.add_child(_zone)
 	active_zone_seed = _zone.generate_zone(seed_override)
 	active_district_name = _zone.district_name
+	active_biome_name = _zone.get_biome_display_name()
 
 	_zone.beacon_activated.connect(_on_beacon_activated)
 	_zone.beacon_progress_changed.connect(_on_beacon_progress_changed)
@@ -532,12 +540,15 @@ func _finalize_enter_combat() -> void:
 	_hud.set_pause_visible(false)
 	_hud.set_run_debrief_visible(false)
 	_hud.set_mode(GameHUD.HUDMode.COMBAT)
-	_hud.update_run_stats(0, 0, 0, active_district_name, active_zone_seed)
+	_hud.set_acid_hazard_active(false)
+	_hud.update_run_stats(0, 0, 0, active_district_name, active_zone_seed, active_biome_name)
 
 	_set_pause_mode_safe(false)
+	AudioManager.set_music_state(AudioManager.MusicState.CALM_INTERMISSION)
 	_director.start_run()
+	var banner_loc: String = "%s [%s]" % [active_district_name, active_biome_name] if not active_biome_name.is_empty() else active_district_name
 	_hud.show_banner(
-		"%s — WAVE 1 INCOMING — BUY WALL WEAPONS TO REFILL AMMO" % active_district_name,
+		"%s — WAVE 1 INCOMING — BUY WALL WEAPONS TO REFILL AMMO" % banner_loc,
 		3.4,
 		Color(0.98, 0.84, 0.34)
 	)
@@ -563,6 +574,7 @@ func _build_scene_hierarchy() -> void:
 
 	_projectile_container = Node3D.new()
 	_projectile_container.name = "Projectiles"
+	_projectile_container.add_to_group(&"projectile_container")
 	_gameplay_world.add_child(_projectile_container)
 
 	_player_spawner = PlayerSpawner.new()
@@ -865,7 +877,7 @@ func rpc_validate_shot(
 	_weapon_id: StringName,
 	damage_val: float,
 	range_m: float,
-	_pap_tier: int,
+	pap_tier: int,
 	elemental_mod: StringName,
 	splash_r: float,
 	chain_n: int
@@ -911,41 +923,44 @@ func rpc_validate_shot(
 			var z: ZombieEnemy = hb.owner_zombie as ZombieEnemy
 			if z == null or not is_instance_valid(z):
 				continue
-			var res: Dictionary = z.receive_damage(per_pellet_dmg, hb.damage_multiplier, hb.is_headshot(), hit_pos, hit_normal, sender_id)
+			var res: Dictionary = z.receive_damage(per_pellet_dmg, hb.damage_multiplier, hb.is_headshot(), hit_pos, hit_normal, sender_id, pap_tier)
 			if bool(res.get("hit", false)):
 				var is_head: bool = bool(res.get("is_headshot", false))
 				var is_kill: bool = bool(res.get("is_kill", false))
+				var is_armor: bool = bool(res.get("armor_absorbed", false))
 				var dealt: float = float(res.get("damage", per_pellet_dmg))
 				if not hit_zombies.has(z):
-					hit_zombies[z] = {"is_head": is_head, "is_kill": is_kill, "damage": dealt, "pos": hit_pos}
+					hit_zombies[z] = {"is_head": is_head, "is_kill": is_kill, "is_armor": is_armor, "damage": dealt, "pos": hit_pos}
 				else:
 					var e: Dictionary = hit_zombies[z]
 					e["is_head"] = bool(e["is_head"]) or is_head
 					e["is_kill"] = bool(e["is_kill"]) or is_kill
+					e["is_armor"] = (bool(e["is_armor"]) or is_armor) and not bool(e["is_head"])
 					e["damage"] = float(e["damage"]) + dealt
 					e["pos"] = hit_pos
 				if splash_r > 0.0:
-					_server_apply_splash(hit_pos, splash_r, clamped_damage, z, sender_id)
+					_server_apply_splash(hit_pos, splash_r, clamped_damage, z, sender_id, pap_tier)
 				if chain_n > 0:
-					_server_apply_chain(z, hit_pos, chain_n, clamped_damage * 0.75, sender_id)
+					_server_apply_chain(z, hit_pos, chain_n, clamped_damage * 0.75, sender_id, pap_tier)
 		elif splash_r > 0.0:
-			_server_apply_splash(hit_pos, splash_r, clamped_damage, null, sender_id)
+			_server_apply_splash(hit_pos, splash_r, clamped_damage, null, sender_id, pap_tier)
 
 	for z_key in hit_zombies.keys():
 		var e: Dictionary = hit_zombies[z_key]
 		var is_head: bool = bool(e["is_head"])
 		var is_kill: bool = bool(e["is_kill"])
+		var is_armor: bool = bool(e["is_armor"])
 		var dealt: float = float(e["damage"])
 		var hpos: Vector3 = e["pos"]
 
 		EconomyManager.award_combat_event(is_head, is_kill, false, sender_id)
 		if NetworkManager != null and NetworkManager.is_multiplayer_active():
 			if sender_id == 1:
-				rpc_confirm_combat_hit(is_head, is_kill, false, dealt)
+				rpc_confirm_combat_hit(is_head, is_kill, false, dealt, hpos, is_armor)
 			else:
-				rpc_confirm_combat_hit.rpc_id(sender_id, is_head, is_kill, false, dealt)
+				rpc_confirm_combat_hit.rpc_id(sender_id, is_head, is_kill, false, dealt, hpos, is_armor)
 		else:
-			rpc_confirm_combat_hit(is_head, is_kill, false, dealt)
+			rpc_confirm_combat_hit(is_head, is_kill, false, dealt, hpos, is_armor)
 
 		if elemental_mod != &"" and z_key is ZombieEnemy and is_instance_valid(z_key):
 			var z_obj := z_key as ZombieEnemy
@@ -956,13 +971,13 @@ func rpc_validate_shot(
 				&"shock":
 					if z_obj.is_alive():
 						z_obj.apply_shock(1.8, 0.0)
-					_server_apply_chain(z_obj, hpos, 2, clamped_damage * 0.35, sender_id)
+					_server_apply_chain(z_obj, hpos, 2, clamped_damage * 0.35, sender_id, pap_tier)
 				&"cryo":
 					if z_obj.is_alive():
 						z_obj.apply_cryo(0.55, 4.5)
 
 
-func _server_apply_splash(blast_pos: Vector3, radius: float, base_dmg: float, exclude_z: ZombieEnemy, sender_id: int) -> void:
+func _server_apply_splash(blast_pos: Vector3, radius: float, base_dmg: float, exclude_z: ZombieEnemy, sender_id: int, pap_tier: int = 0) -> void:
 	for node in get_tree().get_nodes_in_group(&"zombies"):
 		if not is_instance_valid(node) or not (node is ZombieEnemy) or node == exclude_z:
 			continue
@@ -973,17 +988,18 @@ func _server_apply_splash(blast_pos: Vector3, radius: float, base_dmg: float, ex
 		var dist: float = blast_pos.distance_to(z_center)
 		if dist <= radius:
 			var falloff: float = lerpf(0.85, 0.35, clampf(dist / maxf(radius, 0.1), 0.0, 1.0))
-			var res: Dictionary = z.receive_damage(base_dmg * falloff, 1.0, false, blast_pos, (blast_pos - z_center).normalized(), sender_id)
+			var res: Dictionary = z.receive_damage(base_dmg * falloff, 1.0, false, blast_pos, (blast_pos - z_center).normalized(), sender_id, pap_tier)
 			if bool(res.get("hit", false)):
 				var is_k: bool = bool(res.get("is_kill", false))
+				var is_armor: bool = bool(res.get("armor_absorbed", false))
 				EconomyManager.award_combat_event(false, is_k, false, sender_id)
 				if sender_id == 1:
-					rpc_confirm_combat_hit(false, is_k, false, float(res.get("damage", 0.0)))
+					rpc_confirm_combat_hit(false, is_k, false, float(res.get("damage", 0.0)), z_center, is_armor)
 				else:
-					rpc_confirm_combat_hit.rpc_id(sender_id, false, is_k, false, float(res.get("damage", 0.0)))
+					rpc_confirm_combat_hit.rpc_id(sender_id, false, is_k, false, float(res.get("damage", 0.0)), z_center, is_armor)
 
 
-func _server_apply_chain(source_z: ZombieEnemy, origin_pos: Vector3, max_hops: int, arc_dmg: float, sender_id: int) -> void:
+func _server_apply_chain(source_z: ZombieEnemy, origin_pos: Vector3, max_hops: int, arc_dmg: float, sender_id: int, pap_tier: int = 0) -> void:
 	var candidates: Array[ZombieEnemy] = []
 	for node in get_tree().get_nodes_in_group(&"zombies"):
 		if not is_instance_valid(node) or not (node is ZombieEnemy) or node == source_z:
@@ -1000,7 +1016,7 @@ func _server_apply_chain(source_z: ZombieEnemy, origin_pos: Vector3, max_hops: i
 	for i in range(hops):
 		var tz: ZombieEnemy = candidates[i]
 		tz.apply_shock(1.5, 0.0)
-		var res: Dictionary = tz.receive_damage(arc_dmg, 1.0, false, tz.global_position + Vector3(0.0, 1.15, 0.0), Vector3.UP, sender_id)
+		var res: Dictionary = tz.receive_damage(arc_dmg, 1.0, false, tz.global_position + Vector3(0.0, 1.15, 0.0), Vector3.UP, sender_id, pap_tier)
 		if bool(res.get("hit", false)):
 			var is_k: bool = bool(res.get("is_kill", false))
 			EconomyManager.award_combat_event(false, is_k, false, sender_id)
@@ -1036,11 +1052,12 @@ func rpc_validate_melee(cam_pos: Vector3, cam_fwd: Vector3) -> void:
 		var res: Dictionary = best_zombie.receive_damage(PlayerController.MELEE_DAMAGE, 1.0, false, hit_point, -cam_fwd.normalized(), sender_id)
 		if bool(res.get("hit", false)):
 			var is_k: bool = bool(res.get("is_kill", false))
+			var is_armor: bool = bool(res.get("armor_absorbed", false))
 			EconomyManager.award_combat_event(false, is_k, true, sender_id)
 			if sender_id == 1:
-				rpc_confirm_combat_hit(false, is_k, true, float(res.get("damage", PlayerController.MELEE_DAMAGE)))
+				rpc_confirm_combat_hit(false, is_k, true, float(res.get("damage", PlayerController.MELEE_DAMAGE)), hit_point, is_armor)
 			else:
-				rpc_confirm_combat_hit.rpc_id(sender_id, false, is_k, true, float(res.get("damage", PlayerController.MELEE_DAMAGE)))
+				rpc_confirm_combat_hit.rpc_id(sender_id, false, is_k, true, float(res.get("damage", PlayerController.MELEE_DAMAGE)), hit_point, is_armor)
 
 
 @rpc("any_peer", "call_local", "reliable")
@@ -1059,23 +1076,27 @@ func rpc_throw_grenade(spawn_pos: Vector3, launch_vel: Vector3) -> void:
 			EconomyManager.award_body_kill(sender_id)
 		if hits > 0:
 			if sender_id == 1:
-				rpc_confirm_combat_hit(false, kills > 0, false, 0.0)
+				rpc_confirm_combat_hit(false, kills > 0, false, 0.0, Vector3.ZERO, false)
 			else:
-				rpc_confirm_combat_hit.rpc_id(sender_id, false, kills > 0, false, 0.0)
+				rpc_confirm_combat_hit.rpc_id(sender_id, false, kills > 0, false, 0.0, Vector3.ZERO, false)
 	)
 	_projectile_container.add_child(grenade)
 	grenade.launch(spawn_pos, launch_vel)
 
 
 @rpc("authority", "call_local", "reliable")
-func rpc_confirm_combat_hit(is_headshot: bool, is_kill: bool, is_melee: bool, _damage: float) -> void:
+func rpc_confirm_combat_hit(is_headshot: bool, is_kill: bool, is_melee: bool, damage: float, hit_pos: Vector3 = Vector3.ZERO, is_armor: bool = false) -> void:
 	if is_melee:
 		AudioManager.play_melee_hit()
 	elif is_headshot:
-		AudioManager.play_headshot_ping()
+		AudioManager.play_headshot_ping(hit_pos)
+	elif is_armor:
+		AudioManager.play_armor_hit(hit_pos)
 	else:
 		AudioManager.play_hitmarker()
-	_hud.show_hitmarker(is_headshot, is_kill)
+	_hud.show_hitmarker(is_headshot, is_kill, is_armor)
+	if damage > 0.0 and hit_pos != Vector3.ZERO and _player != null and is_instance_valid(_player):
+		_hud.spawn_damage_number(_player.get_camera(), hit_pos, damage, is_headshot, is_armor, is_kill)
 
 
 # ------------------------------------------------------------------------------
@@ -1263,7 +1284,7 @@ func _grant_local_supply_crate_reward() -> void:
 	_player.heal_health(CRATE_HEAL_AMOUNT)
 	_player.add_grenades(1)
 	backpack_scraps += CRATE_SCRAPS_BONUS
-	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed, active_biome_name)
 	_hud.show_banner("SUPPLY CRATE LOOTED: +%d HP  |  +%d SCRAPS" % [int(CRATE_HEAL_AMOUNT), CRATE_SCRAPS_BONUS], 2.2, Color(0.38, 0.96, 0.58))
 
 
@@ -1276,7 +1297,7 @@ func _update_survival_rewards() -> void:
 		_survival_minutes_awarded = full_minutes
 		var bonus: int = delta_mins * MetaProgression.SCRAPS_PER_SURVIVAL_MINUTE
 		backpack_scraps += bonus
-		_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+		_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed, active_biome_name)
 		_hud.show_banner("SURVIVED %d MIN — +%d BACKPACK SCRAPS" % [full_minutes, bonus], 2.0, Color(1.0, 0.84, 0.32))
 
 
@@ -1409,13 +1430,27 @@ func _on_weapon_reload_changed(is_reloading: bool, progress: float) -> void:
 	_hud.update_reload_progress(is_reloading, progress)
 
 
-func _on_weapon_hit_confirmed(is_headshot: bool, is_kill: bool, _damage: float) -> void:
-	_hud.show_hitmarker(is_headshot, is_kill)
+func _on_weapon_hit_confirmed(is_headshot: bool, is_kill: bool, damage: float) -> void:
+	var hit_pos: Vector3 = Vector3.ZERO
+	var is_armor: bool = false
+	if _bound_weapon != null and is_instance_valid(_bound_weapon):
+		hit_pos = _bound_weapon.last_hit_world_pos
+		is_armor = _bound_weapon.last_hit_armor
+	_hud.show_hitmarker(is_headshot, is_kill, is_armor)
+	if damage > 0.0 and hit_pos != Vector3.ZERO and _player != null and is_instance_valid(_player):
+		_hud.spawn_damage_number(_player.get_camera(), hit_pos, damage, is_headshot, is_armor, is_kill)
 	EconomyManager.award_combat_event(is_headshot, is_kill, false)
 
 
-func _on_melee_hit_confirmed(is_kill: bool, _damage: float) -> void:
-	_hud.show_hitmarker(false, is_kill)
+func _on_melee_hit_confirmed(is_kill: bool, damage: float) -> void:
+	var hit_pos: Vector3 = Vector3.ZERO
+	var is_armor: bool = false
+	if _player != null and is_instance_valid(_player):
+		hit_pos = _player.last_melee_hit_pos
+		is_armor = _player.last_melee_hit_armor
+	_hud.show_hitmarker(false, is_kill, is_armor)
+	if damage > 0.0 and hit_pos != Vector3.ZERO and _player != null and is_instance_valid(_player):
+		_hud.spawn_damage_number(_player.get_camera(), hit_pos, damage, false, is_armor, is_kill)
 	EconomyManager.award_combat_event(false, is_kill, true)
 
 
@@ -1509,18 +1544,28 @@ func _on_party_wiped() -> void:
 		_hud.show_banner("TOTAL PARTY WIPE — RETURNING SQUAD TO SAFE HUB...", PARTY_WIPE_RETURN_DELAY, Color(1.0, 0.28, 0.22))
 
 
+func _is_extraction_music_active() -> bool:
+	if _bus_extraction == null or not is_instance_valid(_bus_extraction):
+		return false
+	return _bus_extraction.state == BusExtraction.BusState.INBOUND \
+		or _bus_extraction.state == BusExtraction.BusState.BOARDING \
+		or _bus_extraction.state == BusExtraction.BusState.DEPARTING_SUCCESS
+
+
 func _on_zombie_killed(was_headshot: bool, world_pos: Vector3, _killer_peer_id: int = 1, allow_powerup_drop: bool = true) -> void:
 	total_kills += 1
 	backpack_scraps += MetaProgression.SCRAPS_PER_KILL
 	if was_headshot:
 		total_headshots += 1
 		backpack_scraps += MetaProgression.SCRAPS_PER_HEADSHOT_BONUS
-	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed, active_biome_name)
 	if allow_powerup_drop and _powerup_manager != null and state == GameState.COMBAT:
 		_powerup_manager.try_spawn_drop_at(world_pos)
 
 
 func _on_wave_intermission_started(next_wave: int, duration: float) -> void:
+	if not _is_extraction_music_active():
+		AudioManager.set_music_state(AudioManager.MusicState.CALM_INTERMISSION)
 	if _hud == null or state != GameState.COMBAT:
 		return
 	if next_wave == 1:
@@ -1530,14 +1575,23 @@ func _on_wave_intermission_started(next_wave: int, duration: float) -> void:
 func _on_wave_started(wave_number: int, total_zombies: int) -> void:
 	if _powerup_manager != null:
 		_powerup_manager.on_wave_started(wave_number)
+	if not _is_extraction_music_active():
+		AudioManager.set_music_state(AudioManager.MusicState.ACTIVE_WAVE)
 	if _hud != null and state == GameState.COMBAT:
-		_hud.show_banner("WAVE %d  —  %d ZOMBIES" % [wave_number, total_zombies], 2.8, Color(1.0, 0.34, 0.24))
+		var suffix: String = ""
+		if wave_number == Director.VOLATILE_RUNNER_UNLOCK_WAVE:
+			suffix = "  |  ALERT: VOLATILE RUNNERS DETECTED!"
+		elif wave_number == Director.ARMORED_BRUTE_UNLOCK_WAVE:
+			suffix = "  |  ALERT: ARMORED BRUTES INBOUND!"
+		elif wave_number == Director.ACID_SPITTER_UNLOCK_WAVE:
+			suffix = "  |  ALERT: ACID SPITTERS DETECTED!"
+		_hud.show_banner("WAVE %d  —  %d ZOMBIES%s" % [wave_number, total_zombies, suffix], 3.2 if not suffix.is_empty() else 2.8, Color(1.0, 0.34, 0.24))
 
 
 func _on_wave_cleared(wave_number: int) -> void:
 	backpack_scraps += MetaProgression.SCRAPS_PER_WAVE_CLEARED
 	if _hud != null:
-		_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+		_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed, active_biome_name)
 		if state == GameState.COMBAT:
 			_hud.show_banner(
 				"WAVE %d CLEARED! (+%d SCRAPS) — REFILL AMMO AT WALL BUYS" % [wave_number, MetaProgression.SCRAPS_PER_WAVE_CLEARED],
@@ -1576,6 +1630,8 @@ func _on_powerup_collected(drop_type: int, _collector_peer_id: int) -> void:
 func _on_powerup_nuke(_collector_peer_id: int) -> void:
 	if _hud != null:
 		_hud.flash_nuke()
+	if _player != null and is_instance_valid(_player):
+		_player.add_camera_shake(0.55, 0.45)
 	var is_host: bool = (NetworkManager == null or not NetworkManager.is_multiplayer_active() or NetworkManager.is_host())
 	if is_host:
 		if _director != null:
@@ -1598,6 +1654,8 @@ func _on_beacon_activated() -> void:
 	_beacon_progress = 0.0
 	if _director != null and _zone != null:
 		_director.set_zone_state(Director.ZoneState.BEACON_CHARGE, _zone.get_beacon_position(), true)
+	if not _is_extraction_music_active():
+		AudioManager.set_music_state(AudioManager.MusicState.ACTIVE_WAVE)
 	_hud.show_banner("EXTRACTION BEACON ACTIVATED — HOLD OUT FOR UPLINK!", 3.0, Color(0.32, 0.92, 1.0))
 
 
@@ -1607,7 +1665,7 @@ func _on_beacon_progress_changed(progress: float, _seconds_left: float) -> void:
 
 func _on_beacon_completed() -> void:
 	backpack_scraps += MetaProgression.SCRAPS_PER_BEACON_CLEAR
-	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed)
+	_hud.update_run_stats(total_kills, total_headshots, backpack_scraps, active_district_name, active_zone_seed, active_biome_name)
 	_hud.show_banner("BEACON UPLINK COMPLETE (+%d SCRAPS) — EVAC BUS DISPATCHED!" % MetaProgression.SCRAPS_PER_BEACON_CLEAR, 3.2, Color(0.32, 0.98, 0.56))
 	if _bus_extraction != null and is_instance_valid(_bus_extraction):
 		_bus_extraction.call_bus("BEACON")
@@ -1618,12 +1676,14 @@ func _on_bus_called(stop_pos: Vector3, _reason: String) -> void:
 		_zone.set_artery_gates_open(true)
 	if _director != null:
 		_director.set_zone_state(Director.ZoneState.EXTRACTION_INBOUND, stop_pos, true)
+	AudioManager.set_music_state(AudioManager.MusicState.EXTRACTION_EVAC)
 	_hud.show_banner("EXTRACTION BUS INBOUND — FOLLOW THE WAYPOINT!", 3.5, Color(0.42, 0.98, 0.62))
 
 
 func _on_bus_arrived(evac_duration: float) -> void:
 	if _director != null and _bus_extraction != null:
 		_director.set_zone_state(Director.ZoneState.EXTRACTION_HORDE, _bus_extraction.global_position, true)
+	AudioManager.set_music_state(AudioManager.MusicState.EXTRACTION_EVAC)
 	_hud.show_banner("EVAC BUS PARKED — BOARD WITHIN %d SECONDS!" % int(evac_duration), 3.6, Color(1.0, 0.78, 0.22))
 
 
@@ -1661,6 +1721,9 @@ func _finish_run(extracted: bool, reason: String, multiplier: float) -> void:
 		_director.stop_run()
 	if _powerup_manager != null:
 		_powerup_manager.clear_all()
+	AudioManager.set_music_state(AudioManager.MusicState.CALM_INTERMISSION)
+	if _hud != null:
+		_hud.set_acid_hazard_active(false)
 
 	if NetworkManager != null and NetworkManager.is_dedicated_server_host():
 		print("[SERVER] Run ended (%s | extracted=%s | wave=%d | kills=%d | time=%.1fs) — returning squad to Safe Hub in %.1fs" % [reason, str(extracted), wave_reached, total_kills, survival_sec, PARTY_WIPE_RETURN_DELAY])

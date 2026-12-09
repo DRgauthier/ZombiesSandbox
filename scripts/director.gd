@@ -49,6 +49,11 @@ const MAX_SPAWN_DISTANCE: float = 44.0
 const HARD_MIN_DISTANCE: float = 8.5
 const RECYCLE_FAR_DISTANCE: float = 58.0
 
+# Milestone 6 elite unlock wave thresholds
+const VOLATILE_RUNNER_UNLOCK_WAVE: int = 3
+const ARMORED_BRUTE_UNLOCK_WAVE: int = 5
+const ACID_SPITTER_UNLOCK_WAVE: int = 6
+
 var zone_state: ZoneState = ZoneState.IDLE
 var wave_phase: WavePhase = WavePhase.IDLE
 var current_wave: int = 0
@@ -492,6 +497,106 @@ func _get_standing_players() -> Array[PlayerController]:
 	return out
 
 
+func get_active_elite_count() -> int:
+	_prune_freed_zombies()
+	var count: int = 0
+	for z in _active_zombies:
+		if is_instance_valid(z) and z.is_alive() and z.is_elite():
+			count += 1
+	return count
+
+
+func get_active_archetype_count(arch: ZombieEnemy.Archetype) -> int:
+	_prune_freed_zombies()
+	var count: int = 0
+	for z in _active_zombies:
+		if is_instance_valid(z) and z.is_alive() and z.archetype == arch:
+			count += 1
+	return count
+
+
+func get_max_concurrent_elites() -> int:
+	var w: int = maxi(current_wave, 1)
+	if w < VOLATILE_RUNNER_UNLOCK_WAVE:
+		return 0
+	var extra_players: int = maxi(0, _get_standing_players().size() - 1)
+	var base_cap: int = 1
+	if w >= 7:
+		base_cap = 4
+	elif w >= 5:
+		base_cap = 3
+	elif w >= 4:
+		base_cap = 2
+	var max_by_share: int = maxi(1, int(floor(float(get_max_concurrent_zombies()) * 0.35)))
+	return mini(base_cap + extra_players, mini(6, max_by_share))
+
+
+func _get_archetype_concurrent_cap(arch: ZombieEnemy.Archetype, wave_num: int) -> int:
+	var extra_players: int = maxi(0, _get_standing_players().size() - 1)
+	match arch:
+		ZombieEnemy.Archetype.VOLATILE_RUNNER:
+			if wave_num < VOLATILE_RUNNER_UNLOCK_WAVE:
+				return 0
+			if wave_num == 3:
+				return 1
+			if wave_num <= 5:
+				return 2
+			return mini(3 + (1 if extra_players >= 2 else 0), 4)
+		ZombieEnemy.Archetype.ARMORED_BRUTE:
+			if wave_num < ARMORED_BRUTE_UNLOCK_WAVE:
+				return 0
+			return 1 if wave_num <= 6 else 2
+		ZombieEnemy.Archetype.ACID_SPITTER:
+			if wave_num < ACID_SPITTER_UNLOCK_WAVE:
+				return 0
+			return 1 if wave_num <= 7 else 2
+		_:
+			return 999
+
+
+func _choose_spawn_archetype(wave_num: int) -> ZombieEnemy.Archetype:
+	# Waves 1-2 stay focused on standard walkers so early waves are approachable
+	if wave_num < VOLATILE_RUNNER_UNLOCK_WAVE:
+		return ZombieEnemy.Archetype.WALKER
+
+	var active_elites: int = get_active_elite_count()
+	if active_elites >= get_max_concurrent_elites():
+		return ZombieEnemy.Archetype.WALKER
+
+	# Overall chance for a spawn to be an elite scales modestly by wave
+	var elite_chance: float = clampf(0.14 + float(wave_num - 3) * 0.04, 0.14, 0.34)
+	if zone_state == ZoneState.EXTRACTION_HORDE:
+		elite_chance = minf(elite_chance + 0.08, 0.42)
+	if _rng.randf() >= elite_chance:
+		return ZombieEnemy.Archetype.WALKER
+
+	# Build weighted pool of eligible elites that are currently under their strict caps
+	var pool: Array[Dictionary] = []
+	if wave_num >= VOLATILE_RUNNER_UNLOCK_WAVE:
+		if get_active_archetype_count(ZombieEnemy.Archetype.VOLATILE_RUNNER) < _get_archetype_concurrent_cap(ZombieEnemy.Archetype.VOLATILE_RUNNER, wave_num):
+			pool.append({"arch": ZombieEnemy.Archetype.VOLATILE_RUNNER, "weight": 0.52})
+	if wave_num >= ARMORED_BRUTE_UNLOCK_WAVE:
+		if get_active_archetype_count(ZombieEnemy.Archetype.ARMORED_BRUTE) < _get_archetype_concurrent_cap(ZombieEnemy.Archetype.ARMORED_BRUTE, wave_num):
+			pool.append({"arch": ZombieEnemy.Archetype.ARMORED_BRUTE, "weight": 0.28})
+	if wave_num >= ACID_SPITTER_UNLOCK_WAVE:
+		if get_active_archetype_count(ZombieEnemy.Archetype.ACID_SPITTER) < _get_archetype_concurrent_cap(ZombieEnemy.Archetype.ACID_SPITTER, wave_num):
+			pool.append({"arch": ZombieEnemy.Archetype.ACID_SPITTER, "weight": 0.26})
+
+	if pool.is_empty():
+		return ZombieEnemy.Archetype.WALKER
+
+	var total_w: float = 0.0
+	for entry in pool:
+		total_w += float(entry["weight"])
+	var roll: float = _rng.randf() * total_w
+	var accum: float = 0.0
+	for entry in pool:
+		accum += float(entry["weight"])
+		if roll <= accum:
+			return entry["arch"] as ZombieEnemy.Archetype
+	return pool[0]["arch"] as ZombieEnemy.Archetype
+
+
 func _spawn_one_zombie() -> bool:
 	if _enemy_container == null or _spawn_anchors.is_empty() or wave_to_spawn <= 0:
 		return false
@@ -508,21 +613,43 @@ func _spawn_one_zombie() -> bool:
 	_next_zombie_uid += 1
 
 	var w: int = maxi(current_wave, 1)
-	# Wave-scaled health, speed, sprinter probability, and melee damage
-	var hp: float = 75.0 + float(w - 1) * 24.0
+	var chosen_arch: ZombieEnemy.Archetype = _choose_spawn_archetype(w)
+
+	# Wave-scaled baseline walker stats
+	var base_hp: float = 75.0 + float(w - 1) * 24.0
 	var base_speed: float = minf(2.55 + float(w - 1) * 0.24, 5.10)
-	var sprinter_chance: float = 0.0 if w <= 2 else clampf(float(w - 2) * 0.09, 0.0, 0.48)
-	if zone_state == ZoneState.EXTRACTION_HORDE and w >= 2:
-		sprinter_chance = minf(sprinter_chance + 0.12, 0.60)
-	var is_sprinter: bool = _rng.randf() < sprinter_chance
-	var speed: float = base_speed * (1.20 if is_sprinter else 1.0) * _rng.randf_range(0.93, 1.08)
-	speed = clampf(speed, 2.35, 6.20)
-	var dmg: float = minf(14.0 + float(w - 1) * 2.0, 30.0)
+	var base_dmg: float = minf(14.0 + float(w - 1) * 2.0, 30.0)
+
+	var hp: float = base_hp
+	var speed: float = base_speed
+	var dmg: float = base_dmg
+
+	match chosen_arch:
+		ZombieEnemy.Archetype.VOLATILE_RUNNER:
+			hp = base_hp * 0.58
+			speed = clampf(base_speed * 1.75 * _rng.randf_range(0.96, 1.06), 4.65, 7.60)
+			dmg = base_dmg * 0.85
+		ZombieEnemy.Archetype.ARMORED_BRUTE:
+			hp = base_hp * 3.75
+			speed = clampf(base_speed * 0.68 * _rng.randf_range(0.95, 1.05), 1.85, 3.35)
+			dmg = minf(base_dmg * 1.65, 48.0)
+		ZombieEnemy.Archetype.ACID_SPITTER:
+			hp = base_hp * 0.90
+			speed = clampf(base_speed * 0.96 * _rng.randf_range(0.95, 1.05), 2.30, 4.60)
+			dmg = base_dmg * 0.80
+		_:
+			var sprinter_chance: float = 0.0 if w <= 2 else clampf(float(w - 2) * 0.08, 0.0, 0.42)
+			if zone_state == ZoneState.EXTRACTION_HORDE and w >= 2:
+				sprinter_chance = minf(sprinter_chance + 0.12, 0.54)
+			var is_fast_walker: bool = _rng.randf() < sprinter_chance
+			speed = clampf(base_speed * (1.18 if is_fast_walker else 1.0) * _rng.randf_range(0.93, 1.08), 2.35, 5.95)
 
 	var jitter := Vector3(_rng.randf_range(-0.65, 0.65), 0.0, _rng.randf_range(-0.65, 0.65))
 	var spawn_pos: Vector3 = marker.global_position + jitter
 	var initial_target: PlayerController = _find_nearest_player_to(spawn_pos)
 
+	# Configure archetype BEFORE add_child so MultiplayerSpawner replicates sync_archetype on spawn
+	zombie.configure_archetype(chosen_arch)
 	zombie.configure_stats(hp, speed, dmg, initial_target)
 	zombie.died.connect(_on_zombie_died)
 	zombie.position = spawn_pos

@@ -16,12 +16,12 @@ static func ensure_input_actions() -> void:
 	_ensure_key_action(&"interact", [KEY_E, KEY_F])
 	_ensure_key_action(&"throw_grenade", [KEY_G])
 	_ensure_key_action(&"melee", [KEY_V])
-	_ensure_mouse_action(&"melee", MOUSE_BUTTON_RIGHT)
 	_ensure_key_action(&"weapon_slot_1", [KEY_1])
 	_ensure_key_action(&"weapon_slot_2", [KEY_2])
 	_ensure_key_action(&"weapon_swap", [KEY_Q])
 	_ensure_key_action(&"lobby_menu", [KEY_M])
 	_ensure_mouse_action(&"fire", MOUSE_BUTTON_LEFT)
+	_ensure_mouse_action(&"ads", MOUSE_BUTTON_RIGHT)
 
 
 static func capture_mouse() -> void:

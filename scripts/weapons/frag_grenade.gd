@@ -122,11 +122,29 @@ func _detonate() -> void:
 					kills += 1
 
 	_spawn_explosion_fx(blast_pos)
+	_apply_local_blast_camera_shake(blast_pos)
 	detonated.emit(blast_pos, hits, kills)
 	queue_free()
 
 
+func _apply_local_blast_camera_shake(world_pos: Vector3) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	for node in get_tree().get_nodes_in_group(&"players"):
+		if not is_instance_valid(node) or not (node is PlayerController):
+			continue
+		var p := node as PlayerController
+		if not p.is_local_controlled():
+			continue
+		var dist: float = world_pos.distance_to(p.global_position)
+		if dist <= 16.0:
+			var atten: float = clampf(1.0 - (dist / 16.0), 0.12, 1.0)
+			p.add_camera_shake(0.55 * atten, 0.36)
+
+
 func _spawn_explosion_fx(world_pos: Vector3) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	var parent_node: Node = get_parent()
 	if parent_node == null:
 		parent_node = get_tree().current_scene
