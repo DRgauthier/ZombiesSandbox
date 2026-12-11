@@ -15,18 +15,18 @@ var _spawn_points: Array[Marker3D] = []
 var _player_spawn: Marker3D
 
 # Shared low-poly materials
-var _mat_floor: StandardMaterial3D
-var _mat_floor_marking: StandardMaterial3D
-var _mat_wall: StandardMaterial3D
-var _mat_wall_trim: StandardMaterial3D
-var _mat_pillar: StandardMaterial3D
-var _mat_crate_wood: StandardMaterial3D
-var _mat_crate_steel: StandardMaterial3D
-var _mat_barrier: StandardMaterial3D
-var _mat_hazard: StandardMaterial3D
-var _mat_dark_metal: StandardMaterial3D
-var _mat_lamp_warm: StandardMaterial3D
-var _mat_beacon_red: StandardMaterial3D
+var _mat_floor: Material
+var _mat_floor_marking: Material
+var _mat_wall: Material
+var _mat_wall_trim: Material
+var _mat_pillar: Material
+var _mat_crate_wood: Material
+var _mat_crate_steel: Material
+var _mat_barrier: Material
+var _mat_hazard: Material
+var _mat_dark_metal: Material
+var _mat_lamp_warm: Material
+var _mat_beacon_red: Material
 
 
 func _ready() -> void:
@@ -48,82 +48,54 @@ func get_player_spawn_transform() -> Transform3D:
 
 
 func _init_materials() -> void:
-	_mat_floor = MeshBuilder.create_flat_material(Color(0.20, 0.22, 0.24), 0.94, 0.04)
-	_mat_floor_marking = MeshBuilder.create_flat_material(Color(0.56, 0.45, 0.18), 0.90, 0.02)
-	_mat_wall = MeshBuilder.create_flat_material(Color(0.28, 0.30, 0.33), 0.92, 0.05)
-	_mat_wall_trim = MeshBuilder.create_flat_material(Color(0.18, 0.20, 0.23), 0.85, 0.18)
-	_mat_pillar = MeshBuilder.create_flat_material(Color(0.34, 0.36, 0.39), 0.88, 0.08)
-	_mat_crate_wood = MeshBuilder.create_flat_material(Color(0.42, 0.32, 0.20), 0.90, 0.04)
-	_mat_crate_steel = MeshBuilder.create_flat_material(Color(0.23, 0.31, 0.36), 0.72, 0.35)
-	_mat_barrier = MeshBuilder.create_flat_material(Color(0.40, 0.41, 0.40), 0.93, 0.03)
-	_mat_hazard = MeshBuilder.create_flat_material(Color(0.76, 0.56, 0.12), 0.78, 0.08)
-	_mat_dark_metal = MeshBuilder.create_flat_material(Color(0.14, 0.15, 0.17), 0.65, 0.45)
-	_mat_lamp_warm = MeshBuilder.create_flat_material(
-		Color(1.0, 0.85, 0.55), 0.3, 0.0, Color(1.0, 0.78, 0.42), 2.8
+	_mat_floor = GrimeMaterials.shared("arena_wet_floor", func() -> Material:
+		return GrimeMaterials.wet_floor(Color(0.16, 0.175, 0.17), 0.65, 0.45)
 	)
-	_mat_beacon_red = MeshBuilder.create_flat_material(
-		Color(0.95, 0.20, 0.14), 0.35, 0.0, Color(1.0, 0.18, 0.10), 2.4
+	_mat_floor_marking = GrimeMaterials.shared("arena_floor_marking", func() -> Material:
+		return GrimeMaterials.painted_metal(Color(0.46, 0.36, 0.14), 0.55, 0.75, GrimeMaterials.Space.WORLD, 1.2)
+	)
+	_mat_wall = GrimeMaterials.shared("arena_wall_concrete", func() -> Material:
+		return GrimeMaterials.concrete(GrimeMaterials.CONCRETE_GREY, 0.78, 1.35, 0.55)
+	)
+	_mat_wall_trim = GrimeMaterials.shared("arena_wall_trim", func() -> Material:
+		return GrimeMaterials.concrete(Color(0.15, 0.165, 0.16), 0.80, 0.0, 0.7)
+	)
+	_mat_pillar = GrimeMaterials.shared("arena_pillar", func() -> Material:
+		return GrimeMaterials.concrete(Color(0.25, 0.27, 0.26), 0.75, 0.9, 0.65)
+	)
+	_mat_crate_wood = MeshBuilder.create_flat_material(Color(0.36, 0.26, 0.16), 0.92, 0.02)
+	_mat_crate_steel = GrimeMaterials.shared("arena_crate_steel", func() -> Material:
+		return GrimeMaterials.painted_metal(Color(0.18, 0.26, 0.30), 0.42, 0.55, GrimeMaterials.Space.WORLD, 1.4)
+	)
+	_mat_barrier = GrimeMaterials.shared("arena_barrier", func() -> Material:
+		return GrimeMaterials.concrete(Color(0.28, 0.295, 0.285), 0.72, 0.0, 0.8)
+	)
+	_mat_hazard = GrimeMaterials.shared("arena_hazard", func() -> Material:
+		return GrimeMaterials.painted_metal(Color(0.66, 0.46, 0.10), 0.38, 0.65, GrimeMaterials.Space.WORLD, 1.8)
+	)
+	_mat_dark_metal = GrimeMaterials.shared("arena_dark_metal", func() -> Material:
+		return GrimeMaterials.rusted_metal(Color(0.18, 0.19, 0.20), 0.50, 0.82, GrimeMaterials.Space.WORLD, 1.2)
+	)
+	_mat_lamp_warm = GrimeMaterials.shared("arena_lamp_warm", func() -> Material:
+		return GrimeMaterials.emissive_sign(Color(1.0, 0.76, 0.38), 3.2, 0.18, 1.0)
+	)
+	_mat_beacon_red = GrimeMaterials.shared("arena_beacon_red", func() -> Material:
+		return GrimeMaterials.emissive_sign(Color(1.0, 0.14, 0.08), 3.4, 0.55, 2.5)
 	)
 
 
 func _build_environment_and_lights() -> void:
-	var env := Environment.new()
+	if DisplayServer.get_name() == "headless":
+		return
 
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.05, 0.07, 0.11)
-	sky_mat.sky_horizon_color = Color(0.14, 0.17, 0.21)
-	sky_mat.ground_bottom_color = Color(0.06, 0.07, 0.08)
-	sky_mat.ground_horizon_color = Color(0.12, 0.14, 0.16)
-	sky_mat.sky_curve = 0.22
+	add_child(Atmosphere.create_world_environment(Atmosphere.Profile.BUNKER, "WorldEnvironment"))
+	add_child(Atmosphere.create_moon_light(0.55, Color(0.50, 0.64, 0.68), -52.0, -34.0))
 
-	var sky := Sky.new()
-	sky.sky_material = sky_mat
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.24, 0.28, 0.35)
-	env.ambient_light_energy = 0.65
-
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.05
-
-	env.fog_enabled = true
-	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_light_color = Color(0.13, 0.16, 0.20)
-	env.fog_light_energy = 0.85
-	env.fog_density = 0.013
-
-	env.glow_enabled = true
-	env.glow_intensity = 0.45
-	env.glow_bloom = 0.14
-	env.glow_hdr_threshold = 1.1
-
-	var world_env := WorldEnvironment.new()
-	world_env.name = "WorldEnvironment"
-	world_env.environment = env
-	add_child(world_env)
-
-	# Cool moody moonlight directional light
-	var moon := DirectionalLight3D.new()
-	moon.name = "MoonLight"
-	moon.light_color = Color(0.76, 0.84, 1.0)
-	moon.light_energy = 1.15
-	moon.shadow_enabled = true
-	moon.shadow_bias = 0.04
-	moon.rotation_degrees = Vector3(-52.0, -34.0, 0.0)
-	add_child(moon)
-
-	# Central overhead industrial work light
-	var center_light := OmniLight3D.new()
-	center_light.name = "CenterYardLight"
-	center_light.position = Vector3(0.0, 9.5, -2.0)
-	center_light.light_color = Color(1.0, 0.84, 0.62)
-	center_light.light_energy = 2.6
-	center_light.omni_range = 28.0
-	center_light.omni_attenuation = 1.35
-	center_light.shadow_enabled = false
-	add_child(center_light)
+	# Localized overhead fluorescent fixture suspended above the central generator
+	Atmosphere.add_fluorescent_fixture(
+		self, Vector3(0.0, 4.95, -5.0), 1.8, 0.0,
+		Color(0.82, 0.94, 0.84), 2.4, 12.0, FlickerLight.Mode.FLUORESCENT, true, 0.35
+	)
 
 
 func _build_navigation_arena() -> void:
@@ -142,6 +114,8 @@ func _build_navigation_arena() -> void:
 	_build_pillars()
 	_build_crate_clusters()
 	_build_jersey_barriers()
+	_build_storytelling_details()
+	_build_perk_prop()
 
 
 func _build_floor() -> void:
@@ -196,13 +170,18 @@ func _build_perimeter_walls() -> void:
 	MeshBuilder.add_mesh_part(trim_root, "ParapetW", parapet_ew, _mat_wall_trim, Vector3(-offset, WALL_HEIGHT + 0.2, 0.0))
 	MeshBuilder.add_mesh_part(trim_root, "ParapetE", parapet_ew, _mat_wall_trim, Vector3(offset, WALL_HEIGHT + 0.2, 0.0))
 
-	# Wall buttress pilasters along each edge
+	# Wall buttress pilasters along each edge + chamfered base plinths
 	var pilaster_mesh := MeshBuilder.create_faceted_box(Vector3(0.9, WALL_HEIGHT, 0.7))
+	var pilaster_base := MeshBuilder.create_faceted_box(Vector3(1.12, 0.45, 0.88))
 	for side_coord in [-18.0, -6.0, 6.0, 18.0]:
 		MeshBuilder.add_mesh_part(trim_root, "PilN_%d" % int(side_coord), pilaster_mesh, _mat_wall_trim, Vector3(side_coord, wall_y, -ARENA_HALF_SIZE + 0.2))
+		MeshBuilder.add_mesh_part(trim_root, "PilBaseN_%d" % int(side_coord), pilaster_base, _mat_wall_trim, Vector3(side_coord, 0.225, -ARENA_HALF_SIZE + 0.2))
 		MeshBuilder.add_mesh_part(trim_root, "PilS_%d" % int(side_coord), pilaster_mesh, _mat_wall_trim, Vector3(side_coord, wall_y, ARENA_HALF_SIZE - 0.2))
+		MeshBuilder.add_mesh_part(trim_root, "PilBaseS_%d" % int(side_coord), pilaster_base, _mat_wall_trim, Vector3(side_coord, 0.225, ARENA_HALF_SIZE - 0.2))
 		MeshBuilder.add_mesh_part(trim_root, "PilW_%d" % int(side_coord), pilaster_mesh, _mat_wall_trim, Vector3(-ARENA_HALF_SIZE + 0.2, wall_y, side_coord), Vector3(0.0, 90.0, 0.0))
+		MeshBuilder.add_mesh_part(trim_root, "PilBaseW_%d" % int(side_coord), pilaster_base, _mat_wall_trim, Vector3(-ARENA_HALF_SIZE + 0.2, 0.225, side_coord), Vector3(0.0, 90.0, 0.0))
 		MeshBuilder.add_mesh_part(trim_root, "PilE_%d" % int(side_coord), pilaster_mesh, _mat_wall_trim, Vector3(ARENA_HALF_SIZE - 0.2, wall_y, side_coord), Vector3(0.0, 90.0, 0.0))
+		MeshBuilder.add_mesh_part(trim_root, "PilBaseE_%d" % int(side_coord), pilaster_base, _mat_wall_trim, Vector3(ARENA_HALF_SIZE - 0.2, 0.225, side_coord), Vector3(0.0, 90.0, 0.0))
 
 
 func _build_floodlight_towers() -> void:
@@ -221,6 +200,7 @@ func _build_floodlight_towers() -> void:
 	var head_mesh := MeshBuilder.create_faceted_box(Vector3(1.8, 0.55, 0.75))
 	var bulb_mesh := MeshBuilder.create_faceted_box(Vector3(1.5, 0.28, 0.16))
 
+	var headless: bool = DisplayServer.get_name() == "headless"
 	for i in range(corners.size()):
 		var pos: Vector3 = corners[i]
 		var tower := Node3D.new()
@@ -252,14 +232,18 @@ func _build_floodlight_towers() -> void:
 		MeshBuilder.add_mesh_part(fixture, "LampHousing", head_mesh, _mat_dark_metal, Vector3.ZERO)
 		MeshBuilder.add_mesh_part(fixture, "LampGlow", bulb_mesh, _mat_lamp_warm, Vector3(0.0, -0.08, 0.36), Vector3.ZERO, false)
 
-		var light := OmniLight3D.new()
-		light.position = Vector3(0.0, 8.8, 0.0) + look_dir * 2.2
-		light.light_color = Color(1.0, 0.79, 0.50)
-		light.light_energy = 2.4
-		light.omni_range = 24.0
-		light.omni_attenuation = 1.4
-		light.shadow_enabled = false
-		tower.add_child(light)
+		if not headless:
+			var light := OmniLight3D.new()
+			light.position = Vector3(0.0, 8.8, 0.0) + look_dir * 2.2
+			light.light_color = Color(1.0, 0.72, 0.38)
+			light.light_energy = 1.65
+			light.omni_range = 17.0
+			light.omni_attenuation = 1.5
+			light.light_volumetric_fog_energy = 1.5
+			light.shadow_enabled = false
+			tower.add_child(light)
+			if i % 2 == 1:
+				FlickerLight.attach(light, FlickerLight.Mode.FLUORESCENT, 0.55)
 
 
 func _build_center_generator() -> void:
@@ -314,6 +298,13 @@ func _build_pillars() -> void:
 		MeshBuilder.add_mesh_part(trim, "Base", cap_mesh, _mat_wall_trim, Vector3(0.0, 0.2, 0.0))
 		MeshBuilder.add_mesh_part(trim, "Cap", cap_mesh, _mat_wall_trim, Vector3(0.0, 4.6, 0.0))
 		MeshBuilder.add_mesh_part(trim, "Stripe", stripe_mesh, _mat_hazard, Vector3(0.0, 1.25, 0.0))
+		if DisplayServer.get_name() != "headless" and i % 2 == 0:
+			var bracket_dir: float = 1.0 if pos.x < 0.0 else -1.0
+			MeshBuilder.add_mesh_part(trim, "LampBracket", MeshBuilder.create_faceted_box(Vector3(0.65, 0.08, 0.08)), _mat_dark_metal, Vector3(bracket_dir * 1.05, 3.85, 0.0))
+			var bulb: Node3D = Atmosphere.add_caged_bulb(trim, Vector3(bracket_dir * 1.32, 3.55, 0.0), 1.9, 8.5, 0.28)
+			var bl := bulb.get_node_or_null("BulbLight") as OmniLight3D
+			if bl != null:
+				bl.shadow_enabled = false
 
 
 func _build_crate_clusters() -> void:
@@ -345,7 +336,7 @@ func _add_crate(
 	base_pos: Vector3,
 	size: Vector3,
 	yaw_deg: float,
-	mat: StandardMaterial3D
+	mat: Material
 ) -> void:
 	var center_pos: Vector3 = base_pos + Vector3(0.0, size.y * 0.5, 0.0)
 	MeshBuilder.add_static_box(
@@ -413,6 +404,48 @@ func _build_jersey_barriers() -> void:
 		)
 
 
+func _build_storytelling_details() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var details := Node3D.new()
+	details.name = "ArenaStoryDetails"
+	add_child(details)
+
+	# Exposed wall conduit pipes along perimeter walls (visual-only, high above floor)
+	var pipe_ns := MeshBuilder.create_faceted_cylinder(0.075, 0.075, ARENA_HALF_SIZE * 2.0 - 2.0, 6)
+	var pipe_drop := MeshBuilder.create_faceted_cylinder(0.065, 0.065, 3.8, 6)
+	for y_off in [3.75, 4.15]:
+		MeshBuilder.add_mesh_part(details, "ConduitN_%d" % int(y_off * 10), pipe_ns, _mat_dark_metal, Vector3(0.0, y_off, -ARENA_HALF_SIZE + 0.12), Vector3(0.0, 0.0, 90.0))
+		MeshBuilder.add_mesh_part(details, "ConduitS_%d" % int(y_off * 10), pipe_ns, _mat_dark_metal, Vector3(0.0, y_off, ARENA_HALF_SIZE - 0.12), Vector3(0.0, 0.0, 90.0))
+		MeshBuilder.add_mesh_part(details, "ConduitW_%d" % int(y_off * 10), pipe_ns, _mat_dark_metal, Vector3(-ARENA_HALF_SIZE + 0.12, y_off, 0.0), Vector3(90.0, 0.0, 0.0))
+		MeshBuilder.add_mesh_part(details, "ConduitE_%d" % int(y_off * 10), pipe_ns, _mat_dark_metal, Vector3(ARENA_HALF_SIZE - 0.12, y_off, 0.0), Vector3(90.0, 0.0, 0.0))
+
+	# Ribbed ventilation ducts along North & South walls
+	var duct_mesh := MeshBuilder.create_faceted_box(Vector3(16.0, 0.55, 0.45))
+	var rib_mesh := MeshBuilder.create_faceted_box(Vector3(0.14, 0.65, 0.54))
+	for z_wall in [-ARENA_HALF_SIZE + 0.25, ARENA_HALF_SIZE - 0.25]:
+		MeshBuilder.add_mesh_part(details, "Duct_%d" % int(z_wall), duct_mesh, _mat_crate_steel, Vector3(0.0, 4.65, z_wall))
+		for rx in [-6.0, -2.0, 2.0, 6.0]:
+			MeshBuilder.add_mesh_part(details, "DuctRib_%d_%d" % [int(z_wall), int(rx)], rib_mesh, _mat_dark_metal, Vector3(rx, 4.65, z_wall))
+
+	# Vertical conduit drops at pilasters + small floor debris clusters tucked against walls
+	var rubble_a := MeshBuilder.create_faceted_box(Vector3(0.42, 0.18, 0.34))
+	var rubble_b := MeshBuilder.create_faceted_box(Vector3(0.28, 0.14, 0.25))
+	for sx in [-18.0, -6.0, 6.0, 18.0]:
+		MeshBuilder.add_mesh_part(details, "DropN_%d" % int(sx), pipe_drop, _mat_dark_metal, Vector3(sx + 0.55, 1.9, -ARENA_HALF_SIZE + 0.12))
+		MeshBuilder.add_mesh_part(details, "DebrisN_%d" % int(sx), rubble_a, _mat_barrier, Vector3(sx + 1.2, 0.09, -ARENA_HALF_SIZE + 0.45), Vector3(6.0, sx * 7.0, -4.0), false)
+		MeshBuilder.add_mesh_part(details, "DebrisS_%d" % int(sx), rubble_b, _mat_barrier, Vector3(sx - 1.4, 0.07, ARENA_HALF_SIZE - 0.45), Vector3(-5.0, sx * 11.0, 8.0), false)
+
+
+func _build_perk_prop() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var perk := PerkMachineProp.create(PerkMachineProp.Style.JUGGERNOG_RED)
+	perk.position = Vector3(-ARENA_HALF_SIZE + 0.55, 0.0, 0.0)
+	perk.rotation_degrees.y = 90.0
+	add_child(perk)
+
+
 func _build_spawn_points() -> void:
 	_spawn_points.clear()
 
@@ -442,7 +475,9 @@ func _build_spawn_points() -> void:
 	var door_mesh := MeshBuilder.create_faceted_box(Vector3(2.6, 2.7, 0.22))
 	var beacon_mesh := MeshBuilder.create_faceted_box(Vector3(0.42, 0.24, 0.24))
 
-	for sdef in spawn_defs:
+	var headless: bool = DisplayServer.get_name() == "headless"
+	for idx in range(spawn_defs.size()):
+		var sdef: Dictionary = spawn_defs[idx]
 		var marker := Marker3D.new()
 		marker.name = sdef["name"]
 		marker.position = sdef["pos"]
@@ -459,6 +494,8 @@ func _build_spawn_points() -> void:
 		MeshBuilder.add_mesh_part(bay, "Frame", frame_mesh, _mat_dark_metal, Vector3(0.0, 1.55, 0.0))
 		MeshBuilder.add_mesh_part(bay, "DarkBreach", door_mesh, _mat_wall_trim, Vector3(0.0, 1.35, 0.18))
 		MeshBuilder.add_mesh_part(bay, "Beacon", beacon_mesh, _mat_beacon_red, Vector3(0.0, 3.25, 0.22), Vector3.ZERO, false)
+		if not headless and (idx == 0 or idx == 3):
+			Atmosphere.add_emergency_strobe(bay, Vector3(0.0, 3.45, 0.26), 2.2, 6.5)
 
 
 func _bake_navigation() -> void:

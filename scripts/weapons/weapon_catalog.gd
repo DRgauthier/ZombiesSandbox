@@ -450,10 +450,14 @@ static func build_display_mesh(
 		mat_accent = MeshBuilder.create_flat_material(Color(0.18, 0.14, 0.24), 0.55, 0.45, accent, 0.35)
 		mat_glow = MeshBuilder.create_flat_material(accent, 0.15, 0.0, accent, 3.6)
 	else:
-		mat_primary = MeshBuilder.create_flat_material(col_primary, 0.48, 0.58)
-		mat_accent = MeshBuilder.create_flat_material(col_accent, 0.80, 0.14)
-		mat_steel = MeshBuilder.create_flat_material(Color(0.44, 0.47, 0.52), 0.36, 0.78)
-		mat_glow = MeshBuilder.create_flat_material(col_glow, 0.18, 0.0, col_glow, 2.8)
+		mat_primary = (
+			GrimeMaterials.painted_metal(col_primary, 0.14, 0.42, GrimeMaterials.Space.OBJECT, 6.0)
+			if style == "ray_gun"
+			else GrimeMaterials.gunmetal(col_primary.darkened(0.42), 0.28, 0.35, 0.9)
+		)
+		mat_accent = GrimeMaterials.leather(col_accent.darkened(0.18), 0.42)
+		mat_steel = GrimeMaterials.gunmetal(Color(0.22, 0.24, 0.27), 0.24, 0.25, 0.92)
+		mat_glow = GrimeMaterials.glow(col_glow, 3.0, false)
 
 	var root := Node3D.new()
 	root.name = "Display_%s" % String(weapon_id)

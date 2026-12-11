@@ -229,22 +229,40 @@ func _rebuild_visuals() -> void:
 	_visual_root.name = "WallBuyVisuals"
 	add_child(_visual_root)
 
-	# Dark chalk-slate smudge backing plate mounted slightly proud of wall (+Z faces street)
-	var mat_backing := MeshBuilder.create_flat_material(Color(0.08, 0.10, 0.13), 0.96, 0.02)
+	# Weathered concrete/slate backing slab mounted slightly proud of wall (+Z faces street)
+	var mat_backing := GrimeMaterials.shared(
+		"wallbuy_slate",
+		func() -> Material:
+			return GrimeMaterials.concrete(Color(0.14, 0.15, 0.15), 0.75, 0.0, 2.5, GrimeMaterials.Space.OBJECT)
+	)
+	var mat_frame := GrimeMaterials.shared(
+		"wallbuy_frame",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.24, 0.24, 0.25), 0.62, 0.80, GrimeMaterials.Space.OBJECT, 3.0)
+	)
+	var w_seed: float = float(abs(weapon_id.hash()) % 97) + 1.3
+	var mat_chalk := GrimeMaterials.emissive_sign(Color(0.62, 0.90, 1.0), 1.85, 0.28, w_seed, Color(0.05, 0.08, 0.10))
+
 	MeshBuilder.add_mesh_part(
 		_visual_root, "ChalkSlateBacking",
-		MeshBuilder.create_faceted_box(Vector3(1.75, 0.92, 0.03)),
+		_wb_box(Vector3(1.76, 0.94, 0.03)),
 		mat_backing, Vector3(0.0, 0.0, 0.015), Vector3.ZERO, false
 	)
 
-	# Glowing white-cyan chalk border ticks (top/bottom/corners)
-	var mat_chalk := MeshBuilder.create_flat_material(
-		Color(0.86, 0.95, 1.0), 0.3, 0.0, Color(0.76, 0.92, 1.0), 2.1
-	)
-	MeshBuilder.add_mesh_part(_visual_root, "BorderTop", MeshBuilder.create_faceted_box(Vector3(1.68, 0.024, 0.022)), mat_chalk, Vector3(0.0, 0.43, 0.032), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(_visual_root, "BorderBottom", MeshBuilder.create_faceted_box(Vector3(1.68, 0.024, 0.022)), mat_chalk, Vector3(0.0, -0.43, 0.032), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(_visual_root, "BorderLeft", MeshBuilder.create_faceted_box(Vector3(0.024, 0.88, 0.022)), mat_chalk, Vector3(-0.83, 0.0, 0.032), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(_visual_root, "BorderRight", MeshBuilder.create_faceted_box(Vector3(0.024, 0.88, 0.022)), mat_chalk, Vector3(0.83, 0.0, 0.032), Vector3.ZERO, false)
+	# Rusted iron frame rails & corner mounting bolts
+	MeshBuilder.add_mesh_part(_visual_root, "FrameTop", _wb_box(Vector3(1.84, 0.055, 0.045)), mat_frame, Vector3(0.0, 0.47, 0.022), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_visual_root, "FrameBottom", _wb_box(Vector3(1.84, 0.055, 0.045)), mat_frame, Vector3(0.0, -0.47, 0.022), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_visual_root, "FrameLeft", _wb_box(Vector3(0.055, 0.99, 0.045)), mat_frame, Vector3(-0.89, 0.0, 0.022), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_visual_root, "FrameRight", _wb_box(Vector3(0.055, 0.99, 0.045)), mat_frame, Vector3(0.89, 0.0, 0.022), Vector3.ZERO, false)
+	for bx in [-0.87, 0.87]:
+		for by in [-0.45, 0.45]:
+			MeshBuilder.add_mesh_part(_visual_root, "CornerBolt", _wb_box(Vector3(0.075, 0.075, 0.058)), mat_frame, Vector3(bx, by, 0.026), Vector3.ZERO, false)
+
+	# Eerie flickering recessed chalk-cyan border strips
+	MeshBuilder.add_mesh_part(_visual_root, "BorderTop", _wb_box(Vector3(1.66, 0.018, 0.016)), mat_chalk, Vector3(0.0, 0.42, 0.034), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_visual_root, "BorderBottom", _wb_box(Vector3(1.66, 0.018, 0.016)), mat_chalk, Vector3(0.0, -0.42, 0.034), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_visual_root, "BorderLeft", _wb_box(Vector3(0.018, 0.85, 0.016)), mat_chalk, Vector3(-0.82, 0.0, 0.034), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_visual_root, "BorderRight", _wb_box(Vector3(0.018, 0.85, 0.016)), mat_chalk, Vector3(0.82, 0.0, 0.034), Vector3.ZERO, false)
 
 	# Glowing flattened 3D weapon chalk silhouette
 	_silhouette_holder = Node3D.new()
@@ -257,7 +275,7 @@ func _rebuild_visuals() -> void:
 	# Floating 3D chalk text for Weapon Name & Cost
 	_title_label = Label3D.new()
 	_title_label.name = "WeaponTitleLabel"
-	_title_label.position = Vector3(0.0, 0.54, 0.06)
+	_title_label.position = Vector3(0.0, 0.56, 0.06)
 	_title_label.pixel_size = 0.0055
 	_title_label.font_size = 40
 	_title_label.outline_size = 10
@@ -267,7 +285,7 @@ func _rebuild_visuals() -> void:
 
 	_cost_label = Label3D.new()
 	_cost_label.name = "WeaponCostLabel"
-	_cost_label.position = Vector3(0.0, -0.54, 0.06)
+	_cost_label.position = Vector3(0.0, -0.56, 0.06)
 	_cost_label.pixel_size = 0.0048
 	_cost_label.font_size = 34
 	_cost_label.outline_size = 9
@@ -277,7 +295,7 @@ func _rebuild_visuals() -> void:
 
 	_refresh_labels()
 
-	# Soft cool chalk illumination so wall buys pop out along dark alleys & streets
+	# Soft cool chalk illumination so wall buys pop out along dark alleys & corridors
 	_glow_light = OmniLight3D.new()
 	_glow_light.name = "ChalkGlow"
 	_glow_light.position = Vector3(0.0, 0.0, 0.55)
@@ -285,6 +303,7 @@ func _rebuild_visuals() -> void:
 	_glow_light.light_energy = 1.25
 	_glow_light.omni_range = 5.5
 	_glow_light.omni_attenuation = 1.5
+	_glow_light.light_volumetric_fog_energy = 1.2
 	_glow_light.shadow_enabled = false
 	_visual_root.add_child(_glow_light)
 
@@ -294,3 +313,9 @@ func _refresh_labels() -> void:
 		_title_label.text = get_weapon_display_name().to_upper()
 	if _cost_label != null:
 		_cost_label.text = "%d PTS   |   AMMO %d PTS" % [weapon_cost, ammo_cost]
+
+
+static func _wb_box(sz: Vector3) -> BoxMesh:
+	var b := BoxMesh.new()
+	b.size = sz
+	return b

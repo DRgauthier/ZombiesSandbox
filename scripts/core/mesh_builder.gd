@@ -5,6 +5,12 @@ extends RefCounted
 ## Generates crisp flat-shaded geometry without any external 3D asset files.
 
 
+## When true (default), every non-emissive material produced by create_flat_material is
+## upgraded with shared procedural NoiseTexture2D grime / rust detail maps (see GrimeMaterials)
+## so no surface in the game renders as a flat solid color.
+static var grime_detail_enabled: bool = true
+
+
 static func create_flat_material(
 	color: Color,
 	roughness: float = 0.85,
@@ -13,7 +19,7 @@ static func create_flat_material(
 	emission_energy: float = 0.0
 ) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
+	mat.albedo_color = _grade_albedo(color) if emission_energy <= 0.0 else color
 	mat.roughness = roughness
 	mat.metallic = metallic
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
@@ -21,7 +27,21 @@ static func create_flat_material(
 		mat.emission_enabled = true
 		mat.emission = emission
 		mat.emission_energy_multiplier = emission_energy
+	elif grime_detail_enabled and color.a >= 0.999:
+		GrimeMaterials.apply_grime_detail(mat, metallic)
 	return mat
+
+
+## Pulls saturated "toy" albedo colors toward a grimy, slightly darker desaturated tone so
+## legacy primitives sit inside the dark retro-industrial palette.
+static func _grade_albedo(color: Color) -> Color:
+	var lum: float = color.r * 0.299 + color.g * 0.587 + color.b * 0.114
+	var grey := Color(lum, lum * 1.02, lum * 0.98, color.a)
+	var graded: Color = color.lerp(grey, 0.22)
+	graded.r *= 0.9
+	graded.g *= 0.9
+	graded.b *= 0.9
+	return graded
 
 
 static func create_unshaded_material(color: Color, alpha: float = 1.0) -> StandardMaterial3D:

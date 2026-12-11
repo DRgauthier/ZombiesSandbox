@@ -21,20 +21,20 @@ var _spark_phases: Array[float] = []
 var _fire_time: float = 0.0
 
 # Shared low-poly Hub materials
-var _mat_ground: StandardMaterial3D
-var _mat_asphalt: StandardMaterial3D
-var _mat_wall: StandardMaterial3D
-var _mat_corrugated: StandardMaterial3D
-var _mat_wood: StandardMaterial3D
-var _mat_wood_dark: StandardMaterial3D
-var _mat_steel: StandardMaterial3D
-var _mat_dark_metal: StandardMaterial3D
-var _mat_concrete: StandardMaterial3D
-var _mat_hazard: StandardMaterial3D
-var _mat_lamp_warm: StandardMaterial3D
-var _mat_ember: StandardMaterial3D
-var _mat_flame_inner: StandardMaterial3D
-var _mat_flame_outer: StandardMaterial3D
+var _mat_ground: Material
+var _mat_asphalt: Material
+var _mat_wall: Material
+var _mat_corrugated: Material
+var _mat_wood: Material
+var _mat_wood_dark: Material
+var _mat_steel: Material
+var _mat_dark_metal: Material
+var _mat_concrete: Material
+var _mat_hazard: Material
+var _mat_lamp_warm: Material
+var _mat_ember: Material
+var _mat_flame_inner: Material
+var _mat_flame_outer: Material
 
 
 func _ready() -> void:
@@ -93,74 +93,47 @@ func update_player_proximity(player_pos: Vector3) -> Dictionary:
 
 
 func _init_materials() -> void:
-	_mat_ground = MeshBuilder.create_flat_material(Color(0.18, 0.17, 0.16), 0.96, 0.02)
-	_mat_asphalt = MeshBuilder.create_flat_material(Color(0.13, 0.14, 0.16), 0.94, 0.04)
-	_mat_wall = MeshBuilder.create_flat_material(Color(0.26, 0.27, 0.29), 0.92, 0.06)
-	_mat_corrugated = MeshBuilder.create_flat_material(Color(0.24, 0.28, 0.30), 0.78, 0.32)
-	_mat_wood = MeshBuilder.create_flat_material(Color(0.42, 0.30, 0.19), 0.92, 0.02)
-	_mat_wood_dark = MeshBuilder.create_flat_material(Color(0.26, 0.19, 0.13), 0.94, 0.02)
-	_mat_steel = MeshBuilder.create_flat_material(Color(0.30, 0.34, 0.38), 0.65, 0.42)
-	_mat_dark_metal = MeshBuilder.create_flat_material(Color(0.14, 0.15, 0.17), 0.68, 0.48)
-	_mat_concrete = MeshBuilder.create_flat_material(Color(0.36, 0.36, 0.35), 0.94, 0.03)
-	_mat_hazard = MeshBuilder.create_flat_material(Color(0.80, 0.56, 0.14), 0.80, 0.06)
-	_mat_lamp_warm = MeshBuilder.create_flat_material(
-		Color(1.0, 0.86, 0.56), 0.25, 0.0, Color(1.0, 0.78, 0.40), 3.0
+	_mat_ground = GrimeMaterials.shared("hub_ground", func() -> Material:
+		return GrimeMaterials.concrete(Color(0.15, 0.145, 0.135), 0.78, 0.0, 0.45)
 	)
-	_mat_ember = MeshBuilder.create_flat_material(
-		Color(0.95, 0.30, 0.08), 0.4, 0.0, Color(1.0, 0.34, 0.06), 3.2
+	_mat_asphalt = GrimeMaterials.shared("hub_asphalt", func() -> Material:
+		return GrimeMaterials.wet_floor(Color(0.13, 0.14, 0.15), 0.65, 0.45)
+	)
+	_mat_wall = GrimeMaterials.shared("hub_wall", func() -> Material:
+		return GrimeMaterials.concrete(GrimeMaterials.CONCRETE_GREY, 0.78, 1.2, 0.55)
+	)
+	_mat_corrugated = GrimeMaterials.shared("hub_corrugated", func() -> Material:
+		return GrimeMaterials.rusted_metal(Color(0.24, 0.27, 0.28), 0.52, 0.78, GrimeMaterials.Space.WORLD, 1.1)
+	)
+	_mat_wood = MeshBuilder.create_flat_material(Color(0.38, 0.27, 0.17), 0.92, 0.02)
+	_mat_wood_dark = MeshBuilder.create_flat_material(Color(0.24, 0.17, 0.12), 0.94, 0.02)
+	_mat_steel = GrimeMaterials.shared("hub_steel", func() -> Material:
+		return GrimeMaterials.painted_metal(Color(0.22, 0.26, 0.29), 0.42, 0.55, GrimeMaterials.Space.WORLD, 1.4)
+	)
+	_mat_dark_metal = GrimeMaterials.shared("hub_dark_metal", func() -> Material:
+		return GrimeMaterials.rusted_metal(Color(0.16, 0.17, 0.18), 0.48, 0.82, GrimeMaterials.Space.WORLD, 1.3)
+	)
+	_mat_concrete = GrimeMaterials.shared("hub_concrete", func() -> Material:
+		return GrimeMaterials.concrete(Color(0.25, 0.26, 0.25), 0.75, 0.0, 0.6)
+	)
+	_mat_hazard = GrimeMaterials.shared("hub_hazard", func() -> Material:
+		return GrimeMaterials.painted_metal(Color(0.68, 0.46, 0.10), 0.40, 0.65, GrimeMaterials.Space.WORLD, 1.8)
+	)
+	_mat_lamp_warm = GrimeMaterials.shared("hub_lamp_warm", func() -> Material:
+		return GrimeMaterials.emissive_sign(Color(1.0, 0.76, 0.38), 3.0, 0.15, 1.0)
+	)
+	_mat_ember = GrimeMaterials.shared("hub_ember", func() -> Material:
+		return GrimeMaterials.emissive_sign(Color(1.0, 0.32, 0.06), 3.4, 0.35, 3.0, Color(0.18, 0.04, 0.02))
 	)
 	_mat_flame_outer = MeshBuilder.create_unshaded_material(Color(1.0, 0.48, 0.10), 0.92)
 	_mat_flame_inner = MeshBuilder.create_unshaded_material(Color(1.0, 0.88, 0.36), 0.96)
 
 
 func _build_environment_and_sky() -> void:
-	var env := Environment.new()
-
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.03, 0.05, 0.10)
-	sky_mat.sky_horizon_color = Color(0.12, 0.13, 0.19)
-	sky_mat.ground_bottom_color = Color(0.05, 0.05, 0.07)
-	sky_mat.ground_horizon_color = Color(0.10, 0.11, 0.15)
-	sky_mat.sky_curve = 0.24
-
-	var sky := Sky.new()
-	sky.sky_material = sky_mat
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.24, 0.25, 0.32)
-	env.ambient_light_energy = 0.72
-
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.08
-
-	# Cozy misty night fog
-	env.fog_enabled = true
-	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_light_color = Color(0.14, 0.15, 0.20)
-	env.fog_light_energy = 0.90
-	env.fog_density = 0.015
-
-	env.glow_enabled = true
-	env.glow_intensity = 0.55
-	env.glow_bloom = 0.18
-	env.glow_hdr_threshold = 1.05
-
-	var world_env := WorldEnvironment.new()
-	world_env.name = "HubWorldEnvironment"
-	world_env.environment = env
-	add_child(world_env)
-
-	# Soft cool night moonlight casting crisp low-poly shadows
-	var moon := DirectionalLight3D.new()
-	moon.name = "HubMoonLight"
-	moon.light_color = Color(0.68, 0.78, 1.0)
-	moon.light_energy = 0.85
-	moon.shadow_enabled = true
-	moon.shadow_bias = 0.04
-	moon.rotation_degrees = Vector3(-48.0, 28.0, 0.0)
-	add_child(moon)
+	if DisplayServer.get_name() == "headless":
+		return
+	add_child(Atmosphere.create_world_environment(Atmosphere.Profile.HUB, "HubWorldEnvironment"))
+	add_child(Atmosphere.create_moon_light(0.55, Color(0.54, 0.66, 0.72), -48.0, 28.0))
 
 
 func _build_ground_and_perimeter() -> void:
@@ -236,19 +209,15 @@ func _build_depot_garage() -> void:
 	MeshBuilder.add_static_box(garage, "ToolLocker", Vector3(1.2, 2.3, 2.2), _mat_steel, Vector3(-3.0, 1.15, 3.2), Vector3.ZERO, 1)
 	MeshBuilder.add_static_box(garage, "GarageCrate", Vector3(1.6, 1.3, 1.6), _mat_wood_dark, Vector3(-1.4, 0.65, 4.8), Vector3(0.0, 14.0, 0.0), 1)
 
-	# Warm overhead garage work light
-	MeshBuilder.add_mesh_part(garage, "WorkLampFixture", MeshBuilder.create_faceted_box(Vector3(0.55, 0.16, 1.8)), _mat_dark_metal, Vector3(0.2, 4.35, 0.0))
-	MeshBuilder.add_mesh_part(garage, "WorkLampBulb", MeshBuilder.create_faceted_box(Vector3(0.38, 0.08, 1.5)), _mat_lamp_warm, Vector3(0.2, 4.24, 0.0), Vector3.ZERO, false)
+	# Conduit pipe along garage back wall
+	MeshBuilder.add_mesh_part(garage, "GarageConduit", MeshBuilder.create_faceted_cylinder(0.06, 0.06, 12.0, 6), _mat_dark_metal, Vector3(-3.65, 3.6, 0.0), Vector3(90.0, 0.0, 0.0))
 
-	var garage_light := OmniLight3D.new()
-	garage_light.name = "GarageWorkLight"
-	garage_light.position = Vector3(0.6, 3.8, 0.0)
-	garage_light.light_color = Color(1.0, 0.85, 0.58)
-	garage_light.light_energy = 2.4
-	garage_light.omni_range = 15.0
-	garage_light.omni_attenuation = 1.3
-	garage_light.shadow_enabled = false
-	garage.add_child(garage_light)
+	# Overhead flickering fluorescent fixture inside garage
+	if DisplayServer.get_name() != "headless":
+		Atmosphere.add_fluorescent_fixture(
+			garage, Vector3(0.4, 4.35, 0.0), 1.8, 90.0,
+			Color(0.90, 0.94, 0.78), 2.3, 14.0, FlickerLight.Mode.FLUORESCENT, true, 0.25
+		)
 
 
 func _build_barrel_fire() -> void:
@@ -311,6 +280,7 @@ func _build_barrel_fire() -> void:
 	_fire_light.light_energy = 4.2
 	_fire_light.omni_range = 17.5
 	_fire_light.omni_attenuation = 1.25
+	_fire_light.light_volumetric_fog_energy = 1.6
 	_fire_light.shadow_enabled = true
 	fire_root.add_child(_fire_light)
 
@@ -372,6 +342,7 @@ func _build_string_lights() -> void:
 		[poles[3] + Vector3(0.0, 4.9, 0.0), poles[0] + Vector3(0.0, 4.9, 0.0)],
 	]
 
+	var headless: bool = DisplayServer.get_name() == "headless"
 	for s_idx in range(spans.size()):
 		var a: Vector3 = spans[s_idx][0]
 		var b: Vector3 = spans[s_idx][1]
@@ -393,15 +364,17 @@ func _build_string_lights() -> void:
 			MeshBuilder.add_mesh_part(root, "Bulb_%d_%d" % [s_idx, k], bulb_mesh, _mat_lamp_warm, bp, Vector3.ZERO, false)
 
 		# Soft warm overhead fill light per span midpoint
-		var fill := OmniLight3D.new()
-		fill.name = "StringLightFill_%d" % s_idx
-		fill.position = mid + Vector3(0.0, -0.5, 0.0)
-		fill.light_color = Color(1.0, 0.84, 0.58)
-		fill.light_energy = 1.15
-		fill.omni_range = 14.0
-		fill.omni_attenuation = 1.4
-		fill.shadow_enabled = false
-		root.add_child(fill)
+		if not headless:
+			var fill := OmniLight3D.new()
+			fill.name = "StringLightFill_%d" % s_idx
+			fill.position = mid + Vector3(0.0, -0.5, 0.0)
+			fill.light_color = Color(1.0, 0.78, 0.46)
+			fill.light_energy = 0.85
+			fill.omni_range = 11.0
+			fill.omni_attenuation = 1.5
+			fill.light_volumetric_fog_energy = 1.2
+			fill.shadow_enabled = false
+			root.add_child(fill)
 
 
 func _build_merchant_stand() -> void:
@@ -439,15 +412,9 @@ func _build_merchant_stand() -> void:
 		MeshBuilder.add_mesh_part(stand, "LanternChain_%d" % int(lx * 10), MeshBuilder.create_faceted_cylinder(0.02, 0.02, 0.45, 6), _mat_dark_metal, Vector3(lx, 2.78, 1.38))
 		MeshBuilder.add_mesh_part(stand, "LanternGlass_%d" % int(lx * 10), MeshBuilder.create_faceted_box(Vector3(0.22, 0.30, 0.22)), _mat_lamp_warm, Vector3(lx, 2.45, 1.38), Vector3.ZERO, false)
 
-	var stall_light := OmniLight3D.new()
-	stall_light.name = "MerchantStandLight"
-	stall_light.position = Vector3(0.0, 2.65, 1.45)
-	stall_light.light_color = Color(1.0, 0.80, 0.46)
-	stall_light.light_energy = 2.6
-	stall_light.omni_range = 11.5
-	stall_light.omni_attenuation = 1.25
-	stall_light.shadow_enabled = false
-	stand.add_child(stall_light)
+	if DisplayServer.get_name() != "headless":
+		var stall_light := Atmosphere.add_warm_practical(stand, Vector3(0.0, 2.65, 1.45), Color(1.0, 0.74, 0.40), 2.3, 11.0, true, false)
+		stall_light.name = "MerchantStandLight"
 
 	# Place the Skull Mask Merchant right behind the trade counter facing +Z (out into the yard)
 	_merchant = SkullMerchant.new()
@@ -474,6 +441,13 @@ func _build_yard_props() -> void:
 	MeshBuilder.add_static_box(self, "NorthCrateCluster2", Vector3(1.6, 1.2, 1.6), _mat_steel, Vector3(-12.2, 0.6, -13.8), Vector3(0.0, -10.0, 0.0), 1)
 	MeshBuilder.add_static_box(self, "EastSupplyStack", Vector3(2.2, 1.6, 1.8), _mat_steel, Vector3(14.5, 0.8, 10.5), Vector3(0.0, -22.0, 0.0), 1)
 	MeshBuilder.add_static_box(self, "EastSupplyStackTop", Vector3(1.3, 1.0, 1.3), _mat_wood, Vector3(14.4, 2.1, 10.5), Vector3(0.0, 8.0, 0.0), 1)
+
+	# Decorative perk machine set-piece beside the depot garage entrance
+	if DisplayServer.get_name() != "headless":
+		var perk := PerkMachineProp.create(PerkMachineProp.Style.QUICK_BLUE)
+		perk.position = Vector3(-9.2, 0.0, -3.5)
+		perk.rotation_degrees.y = 90.0
+		add_child(perk)
 
 
 func _build_player_spawn() -> void:

@@ -15,8 +15,8 @@ var _chassis_root: Node3D
 var _entry_marker: Marker3D
 var _entry_area: Area3D
 var _beacon_mesh: MeshInstance3D
-var _mat_beacon_on: StandardMaterial3D
-var _mat_beacon_off: StandardMaterial3D
+var _mat_beacon_on: Material
+var _mat_beacon_off: Material
 
 var _player_in_entry: bool = false
 var _idle_time: float = 0.0
@@ -66,29 +66,71 @@ func _build_bus_geometry() -> void:
 	_chassis_root.name = "BusChassis"
 	add_child(_chassis_root)
 
-	var mat_body_lower := MeshBuilder.create_flat_material(Color(0.21, 0.30, 0.38), 0.78, 0.18)
-	var mat_body_upper := MeshBuilder.create_flat_material(Color(0.68, 0.67, 0.62), 0.82, 0.10)
-	var mat_stripe := MeshBuilder.create_flat_material(Color(0.84, 0.56, 0.14), 0.74, 0.12)
-	var mat_dark_metal := MeshBuilder.create_flat_material(Color(0.14, 0.15, 0.17), 0.68, 0.45)
-	var mat_steel := MeshBuilder.create_flat_material(Color(0.26, 0.29, 0.33), 0.60, 0.52)
-	var mat_tire := MeshBuilder.create_flat_material(Color(0.09, 0.09, 0.10), 0.95, 0.02)
-	var mat_hub := MeshBuilder.create_flat_material(Color(0.45, 0.48, 0.52), 0.45, 0.65)
-	var mat_window_glow := MeshBuilder.create_flat_material(
-		Color(1.0, 0.86, 0.52), 0.25, 0.0, Color(1.0, 0.78, 0.38), 2.1
+	var mat_body_lower := GrimeMaterials.shared(
+		"bus_body_lower",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.18, 0.25, 0.30), 0.44, 0.58, GrimeMaterials.Space.OBJECT, 1.2)
 	)
-	var mat_headlight := MeshBuilder.create_flat_material(
-		Color(1.0, 0.96, 0.82), 0.15, 0.0, Color(1.0, 0.92, 0.70), 4.0
+	var mat_body_upper := GrimeMaterials.shared(
+		"bus_body_upper",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.52, 0.51, 0.46), 0.38, 0.55, GrimeMaterials.Space.OBJECT, 1.2)
 	)
-	var mat_taillight := MeshBuilder.create_flat_material(
-		Color(0.95, 0.16, 0.12), 0.2, 0.0, Color(1.0, 0.14, 0.10), 2.8
+	var mat_stripe := GrimeMaterials.shared(
+		"bus_stripe",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.72, 0.44, 0.10), 0.40, 0.62, GrimeMaterials.Space.OBJECT, 1.5)
 	)
-	var mat_sign := MeshBuilder.create_flat_material(
-		Color(0.28, 0.96, 0.54), 0.2, 0.0, Color(0.24, 0.95, 0.50), 2.6
+	var mat_dark_metal := GrimeMaterials.shared(
+		"bus_dark_metal",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.14, 0.15, 0.16), 0.52, 0.80, GrimeMaterials.Space.OBJECT, 2.0)
 	)
-	_mat_beacon_on = MeshBuilder.create_flat_material(
-		Color(1.0, 0.66, 0.14), 0.2, 0.0, Color(1.0, 0.58, 0.08), 3.4
+	var mat_steel := GrimeMaterials.shared(
+		"bus_steel",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.25, 0.27, 0.29), 0.58, 0.82, GrimeMaterials.Space.OBJECT, 1.8)
 	)
-	_mat_beacon_off = MeshBuilder.create_flat_material(Color(0.36, 0.22, 0.08), 0.7, 0.1)
+	var mat_tire := GrimeMaterials.shared(
+		"bus_tire",
+		func() -> Material:
+			return GrimeMaterials.leather(Color(0.07, 0.07, 0.075), 0.78)
+	)
+	var mat_hub := GrimeMaterials.shared(
+		"bus_hub",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.36, 0.38, 0.40), 0.42, 0.85, GrimeMaterials.Space.OBJECT, 2.6)
+	)
+	var mat_window_glow := GrimeMaterials.shared(
+		"bus_window_glow",
+		func() -> Material:
+			return GrimeMaterials.grimy_glass(Color(0.10, 0.12, 0.10), 0.54, Color(1.0, 0.74, 0.34), 1.6)
+	)
+	var mat_headlight := GrimeMaterials.shared(
+		"bus_headlight",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(1.0, 0.90, 0.68), 3.8, 0.12, 4.1, Color(0.22, 0.20, 0.14))
+	)
+	var mat_taillight := GrimeMaterials.shared(
+		"bus_taillight",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(1.0, 0.14, 0.10), 2.8, 0.10, 8.3, Color(0.18, 0.03, 0.02))
+	)
+	var mat_sign := GrimeMaterials.shared(
+		"bus_dest_sign",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(0.24, 0.94, 0.48), 2.6, 0.18, 12.7, Color(0.04, 0.14, 0.07))
+	)
+	_mat_beacon_on = GrimeMaterials.shared(
+		"bus_beacon_on",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(1.0, 0.58, 0.08), 3.4, 0.15, 2.1, Color(0.20, 0.10, 0.02))
+	)
+	_mat_beacon_off = GrimeMaterials.shared(
+		"bus_beacon_off",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.28, 0.16, 0.05), 0.35, 0.4, GrimeMaterials.Space.OBJECT, 3.0)
+	)
 
 	# Main hull sections (Length 10.6m along Z, Width 2.75m along X, Height ~3.15m)
 	MeshBuilder.add_mesh_part(_chassis_root, "LowerHull", MeshBuilder.create_faceted_box(Vector3(2.74, 1.15, 10.4)), mat_body_lower, Vector3(0.0, 1.05, 0.0))
@@ -178,12 +220,21 @@ func _build_bus_geometry() -> void:
 	door_light.light_energy = 2.6
 	door_light.omni_range = 9.0
 	door_light.omni_attenuation = 1.25
+	door_light.light_volumetric_fog_energy = 1.4
 	door_light.shadow_enabled = false
 	add_child(door_light)
 
-	# 6 Low-Poly Wheels (2 front, 4 rear)
-	var tire_mesh := MeshBuilder.create_faceted_cylinder(0.54, 0.54, 0.36, 10)
-	var hub_mesh := MeshBuilder.create_faceted_cylinder(0.28, 0.28, 0.39, 8)
+	# 6 Smooth Wheels (2 front, 4 rear)
+	var tire_mesh := CylinderMesh.new()
+	tire_mesh.top_radius = 0.54
+	tire_mesh.bottom_radius = 0.54
+	tire_mesh.height = 0.36
+	tire_mesh.radial_segments = 16
+	var hub_mesh := CylinderMesh.new()
+	hub_mesh.top_radius = 0.28
+	hub_mesh.bottom_radius = 0.28
+	hub_mesh.height = 0.39
+	hub_mesh.radial_segments = 12
 	var wheel_coords: Array[Vector3] = [
 		Vector3(-1.32, 0.54, 3.35),
 		Vector3(1.32, 0.54, 3.35),

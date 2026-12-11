@@ -148,9 +148,21 @@ var _body_hitbox: ZombieHitbox
 var _head_hitbox: ZombieHitbox
 var _body_collider: CollisionShape3D
 
-# Materials cached for hit-flash feedback
+# Materials & meshes cached for hit-flash / status-tint feedback
 var _flashable_materials: Array[StandardMaterial3D] = []
 var _base_colors: Array[Color] = []
+var _tinted_meshes: Array[MeshInstance3D] = []
+var _base_instance_tints: Array[Color] = []
+
+# Visual-only per-zombie spawn variation (does not affect hitboxes or network sync)
+var _visual_height_scale: float = 1.0
+var _visual_width_scale: float = 1.0
+var _head_tilt_offset: float = 0.0
+var _head_yaw_offset: float = 0.0
+var _limp_bias: float = 0.0
+var _arm_asym: float = 0.0
+
+static var _mesh_cache: Dictionary = {}
 
 
 static func get_archetype_display_name(arch: int) -> String:
@@ -220,6 +232,12 @@ func _ready() -> void:
 	_anim_phase = _rng.randf_range(0.0, TAU)
 	_groan_timer = _rng.randf_range(2.2, 6.5)
 	_strafe_sign = 1.0 if _rng.randf() > 0.5 else -1.0
+	_visual_height_scale = _rng.randf_range(0.94, 1.07)
+	_visual_width_scale = _rng.randf_range(0.94, 1.04)
+	_head_tilt_offset = _rng.randf_range(-0.22, 0.22)
+	_head_yaw_offset = _rng.randf_range(-0.14, 0.14)
+	_limp_bias = _rng.randf_range(-0.24, 0.24)
+	_arm_asym = _rng.randf_range(-0.20, 0.20)
 
 	# Respect replicated sync_archetype on client spawns
 	archetype = _int_to_archetype(sync_archetype)
@@ -1043,14 +1061,24 @@ func _apply_local_camera_shake(source_pos: Vector3, max_range: float, peak_inten
 func _apply_volatile_swell_visual(ratio: float) -> void:
 	if _visual_rig == null:
 		return
+	var base: Vector3 = _get_archetype_base_scale()
 	var swell: float = 1.0 + ratio * 0.42
-	_visual_rig.scale = _get_archetype_base_scale() * Vector3(swell, 1.0 + ratio * 0.24, swell)
+	_visual_rig.scale = Vector3(
+		base.x * _visual_width_scale * swell,
+		base.y * _visual_height_scale * (1.0 + ratio * 0.24),
+		base.z * _visual_width_scale * swell
+	)
 	var pulse: float = 0.6 + 0.4 * sin(Time.get_ticks_msec() * 0.045)
 	var glow_col: Color = Color(1.0, 0.42, 0.08).lerp(Color(1.0, 0.94, 0.55), ratio)
 	for mat in _flashable_materials:
 		mat.emission_enabled = true
 		mat.emission = glow_col
 		mat.emission_energy_multiplier = 1.2 + ratio * 3.0 * pulse
+	var tint_boost: Color = Color.WHITE.lerp(glow_col * (1.8 + ratio * 1.4 * pulse), 0.35 + ratio * 0.55)
+	for i in range(_tinted_meshes.size()):
+		var mi := _tinted_meshes[i]
+		if mi != null and is_instance_valid(mi):
+			mi.set_instance_shader_parameter("instance_tint", _base_instance_tints[i] * tint_boost)
 	if _accent_light != null and is_instance_valid(_accent_light):
 		_accent_light.light_energy = 1.8 + ratio * 4.5 * pulse
 
@@ -1318,6 +1346,17 @@ func _trigger_hit_flash(was_headshot: bool, is_armor_clang: bool = false) -> voi
 		mat.emission_enabled = true
 		mat.emission = flash_color
 		mat.emission_energy_multiplier = 2.0 if was_headshot else 1.25
+	var boost: float = 2.6 if was_headshot else 2.1
+	var tint_mult := Color(
+		1.0 + flash_color.r * boost,
+		1.0 + flash_color.g * boost,
+		1.0 + flash_color.b * boost,
+		1.0
+	)
+	for i in range(_tinted_meshes.size()):
+		var mi := _tinted_meshes[i]
+		if mi != null and is_instance_valid(mi):
+			mi.set_instance_shader_parameter("instance_tint", _base_instance_tints[i] * tint_mult)
 
 
 func _update_hit_flash(delta: float) -> void:
@@ -1370,20 +1409,31 @@ func _refresh_status_tint() -> void:
 			mat.emission_enabled = true
 			mat.emission = Color(0.24, 0.86, 1.0)
 			mat.emission_energy_multiplier = 1.65
+		_apply_instance_tint_mult(Color(0.65, 1.45, 1.75, 1.0))
 	elif _burn_timer > 0.0:
 		for mat in _flashable_materials:
 			mat.emission_enabled = true
 			mat.emission = Color(1.0, 0.36, 0.08)
 			mat.emission_energy_multiplier = 1.35
+		_apply_instance_tint_mult(Color(1.65, 0.85, 0.45, 1.0))
 	elif _cryo_timer > 0.0:
 		for mat in _flashable_materials:
 			mat.emission_enabled = true
 			mat.emission = Color(0.32, 0.78, 1.0)
 			mat.emission_energy_multiplier = 0.95
+		_apply_instance_tint_mult(Color(0.70, 1.15, 1.55, 1.0))
 	else:
 		for mat in _flashable_materials:
 			mat.emission_enabled = false
 			mat.emission_energy_multiplier = 0.0
+		_apply_instance_tint_mult(Color.WHITE)
+
+
+func _apply_instance_tint_mult(mult: Color) -> void:
+	for i in range(_tinted_meshes.size()):
+		var mi := _tinted_meshes[i]
+		if mi != null and is_instance_valid(mi):
+			mi.set_instance_shader_parameter("instance_tint", _base_instance_tints[i] * mult)
 
 
 func _update_locomotion_animation(delta: float, speed_ratio: float) -> void:
@@ -1397,23 +1447,24 @@ func _update_locomotion_animation(delta: float, speed_ratio: float) -> void:
 	_anim_phase += delta * stride_rate * maxf(speed_ratio, 0.18)
 
 	var leg_swing: float = sin(_anim_phase) * (0.76 if archetype == Archetype.VOLATILE_RUNNER else 0.62) * speed_ratio
-	_left_leg_pivot.rotation.x = leg_swing
-	_right_leg_pivot.rotation.x = -leg_swing
+	_left_leg_pivot.rotation.x = leg_swing * (1.0 + _limp_bias)
+	_right_leg_pivot.rotation.x = -leg_swing * (1.0 - _limp_bias)
 
-	var hunch: float = 0.16
+	var hunch: float = 0.22
 	if archetype == Archetype.VOLATILE_RUNNER:
-		hunch = 0.34
+		hunch = 0.36
 	elif archetype == Archetype.ACID_SPITTER:
-		hunch = 0.28
+		hunch = 0.30
 	elif archetype == Archetype.ARMORED_BRUTE:
-		hunch = 0.10
+		hunch = 0.14
 
-	_torso_pivot.rotation.z = sin(_anim_phase) * 0.085 * speed_ratio
+	_torso_pivot.rotation.z = sin(_anim_phase) * 0.085 * speed_ratio + _limp_bias * 0.14
 	_torso_pivot.rotation.x = hunch + absf(cos(_anim_phase)) * 0.06 * speed_ratio
-	_head_pivot.rotation.z = -sin(_anim_phase) * 0.11
+	_head_pivot.rotation.z = -sin(_anim_phase) * 0.11 + _head_tilt_offset
+	_head_pivot.rotation.y = _head_yaw_offset
 	_head_pivot.rotation.x = -0.10 + sin(_anim_phase * 2.0) * 0.04
 
-	var base_arm_pitch: float = -1.28 + sin(_anim_phase) * 0.16 * speed_ratio
+	var base_arm_pitch: float = -1.24 + sin(_anim_phase) * 0.16 * speed_ratio
 	if _special_state == SpecialState.BRUTE_SLAM_WINDUP:
 		# Raise both heavy arms overhead before slamming down
 		_left_arm_pivot.rotation.x = -2.85
@@ -1432,8 +1483,8 @@ func _update_locomotion_animation(delta: float, speed_ratio: float) -> void:
 		_right_arm_pivot.rotation.x = base_arm_pitch - swipe_arc * 1.05
 		_torso_pivot.rotation.x += swipe_arc * 0.26
 	else:
-		_left_arm_pivot.rotation.x = base_arm_pitch
-		_right_arm_pivot.rotation.x = base_arm_pitch + 0.12
+		_left_arm_pivot.rotation.x = base_arm_pitch + _arm_asym
+		_right_arm_pivot.rotation.x = base_arm_pitch + 0.14 - _arm_asym
 
 
 func _ensure_synchronizer() -> void:
@@ -1506,10 +1557,15 @@ func _get_archetype_base_scale() -> Vector3:
 
 
 func _apply_archetype_scale() -> void:
+	var base: Vector3 = _get_archetype_base_scale()
 	if _visual_rig != null:
-		_visual_rig.scale = _get_archetype_base_scale()
+		_visual_rig.scale = Vector3(
+			base.x * _visual_width_scale,
+			base.y * _visual_height_scale,
+			base.z * _visual_width_scale
+		)
 	if _body_hitbox != null:
-		_body_hitbox.scale = _get_archetype_base_scale()
+		_body_hitbox.scale = base
 
 
 func _rebuild_visual_rig_for_archetype() -> void:
@@ -1521,11 +1577,149 @@ func _rebuild_visual_rig_for_archetype() -> void:
 		_visual_rig = null
 	_flashable_materials.clear()
 	_base_colors.clear()
+	_tinted_meshes.clear()
+	_base_instance_tints.clear()
 	_armor_plate_nodes.clear()
 	_accent_light = null
 	_build_articulated_rig()
 	if prev_head_hitbox != null and is_instance_valid(prev_head_hitbox) and _head_pivot != null:
 		_head_pivot.add_child(prev_head_hitbox)
+
+
+static func _get_cached_mesh(key: String, builder: Callable) -> ArrayMesh:
+	if _mesh_cache.has(key):
+		return _mesh_cache[key]
+	var mesh: ArrayMesh = builder.call()
+	_mesh_cache[key] = mesh
+	return mesh
+
+
+static func _make_tapered_limb_mesh(
+	r_top_x: float,
+	r_top_z: float,
+	r_mid_x: float,
+	r_mid_z: float,
+	r_bot_x: float,
+	r_bot_z: float,
+	height: float,
+	y_top: float = 0.0,
+	segs: int = 8
+) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rings: Array = [
+		[y_top, r_top_x, r_top_z],
+		[y_top - height * 0.45, r_mid_x, r_mid_z],
+		[y_top - height, r_bot_x, r_bot_z],
+	]
+	for r_idx in range(rings.size() - 1):
+		var y0: float = rings[r_idx][0]
+		var rx0: float = rings[r_idx][1]
+		var rz0: float = rings[r_idx][2]
+		var y1: float = rings[r_idx + 1][0]
+		var rx1: float = rings[r_idx + 1][1]
+		var rz1: float = rings[r_idx + 1][2]
+		for s in range(segs):
+			var a0: float = float(s) * TAU / float(segs)
+			var a1: float = float(s + 1) * TAU / float(segs)
+			var v00 := Vector3(cos(a0) * rx0, y0, sin(a0) * rz0)
+			var v10 := Vector3(cos(a1) * rx0, y0, sin(a1) * rz0)
+			var v01 := Vector3(cos(a0) * rx1, y1, sin(a0) * rz1)
+			var v11 := Vector3(cos(a1) * rx1, y1, sin(a1) * rz1)
+			st.add_vertex(v00)
+			st.add_vertex(v10)
+			st.add_vertex(v11)
+			st.add_vertex(v00)
+			st.add_vertex(v11)
+			st.add_vertex(v01)
+	# Top cap
+	var top_center := Vector3(0.0, y_top, 0.0)
+	for s in range(segs):
+		var a0: float = float(s) * TAU / float(segs)
+		var a1: float = float(s + 1) * TAU / float(segs)
+		st.add_vertex(top_center)
+		st.add_vertex(Vector3(cos(a1) * r_top_x, y_top, sin(a1) * r_top_z))
+		st.add_vertex(Vector3(cos(a0) * r_top_x, y_top, sin(a0) * r_top_z))
+	# Bottom cap
+	var y_bot: float = y_top - height
+	var bot_center := Vector3(0.0, y_bot, 0.0)
+	for s in range(segs):
+		var a0: float = float(s) * TAU / float(segs)
+		var a1: float = float(s + 1) * TAU / float(segs)
+		st.add_vertex(bot_center)
+		st.add_vertex(Vector3(cos(a0) * r_bot_x, y_bot, sin(a0) * r_bot_z))
+		st.add_vertex(Vector3(cos(a1) * r_bot_x, y_bot, sin(a1) * r_bot_z))
+	st.generate_normals()
+	return st.commit()
+
+
+static func _make_gaunt_cranium_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 10
+	# Rings from lower cheek/palate up to crown: [y, rx, rz, z_offset]
+	var rings: Array = [
+		[0.085, 0.088, 0.110, 0.015],
+		[0.145, 0.132, 0.135, 0.015], # Prominent gaunt cheekbones
+		[0.215, 0.126, 0.148, 0.005], # Deep-set eye/brow plane
+		[0.295, 0.124, 0.144, -0.005],
+		[0.360, 0.078, 0.092, -0.010],
+	]
+	for r_idx in range(rings.size() - 1):
+		var y0: float = rings[r_idx][0]
+		var rx0: float = rings[r_idx][1]
+		var rz0: float = rings[r_idx][2]
+		var zo0: float = rings[r_idx][3]
+		var y1: float = rings[r_idx + 1][0]
+		var rx1: float = rings[r_idx + 1][1]
+		var rz1: float = rings[r_idx + 1][2]
+		var zo1: float = rings[r_idx + 1][3]
+		for s in range(segs):
+			var a0: float = float(s) * TAU / float(segs)
+			var a1: float = float(s + 1) * TAU / float(segs)
+			var v00 := Vector3(cos(a0) * rx0, y0, sin(a0) * rz0 + zo0)
+			var v10 := Vector3(cos(a1) * rx0, y0, sin(a1) * rz0 + zo0)
+			var v01 := Vector3(cos(a0) * rx1, y1, sin(a0) * rz1 + zo1)
+			var v11 := Vector3(cos(a1) * rx1, y1, sin(a1) * rz1 + zo1)
+			st.add_vertex(v00)
+			st.add_vertex(v10)
+			st.add_vertex(v11)
+			st.add_vertex(v00)
+			st.add_vertex(v11)
+			st.add_vertex(v01)
+	# Crown cap & base cap
+	var crown := Vector3(0.0, 0.375, -0.012)
+	var base := Vector3(0.0, 0.080, 0.012)
+	var r_top = rings[rings.size() - 1]
+	var r_bot = rings[0]
+	for s in range(segs):
+		var a0: float = float(s) * TAU / float(segs)
+		var a1: float = float(s + 1) * TAU / float(segs)
+		st.add_vertex(crown)
+		st.add_vertex(Vector3(cos(a0) * r_top[1], r_top[0], sin(a0) * r_top[2] + r_top[3]))
+		st.add_vertex(Vector3(cos(a1) * r_top[1], r_top[0], sin(a1) * r_top[2] + r_top[3]))
+		st.add_vertex(base)
+		st.add_vertex(Vector3(cos(a1) * r_bot[1], r_bot[0], sin(a1) * r_bot[2] + r_bot[3]))
+		st.add_vertex(Vector3(cos(a0) * r_bot[1], r_bot[0], sin(a0) * r_bot[2] + r_bot[3]))
+	st.generate_normals()
+	return st.commit()
+
+
+func _add_tinted_part(
+	parent: Node3D,
+	part_name: String,
+	mesh: Mesh,
+	material: Material,
+	tint: Color,
+	local_pos: Vector3 = Vector3.ZERO,
+	local_rot_deg: Vector3 = Vector3.ZERO,
+	cast_shadows: bool = true
+) -> MeshInstance3D:
+	var mi := MeshBuilder.add_mesh_part(parent, part_name, mesh, material, local_pos, local_rot_deg, cast_shadows)
+	mi.set_instance_shader_parameter("instance_tint", tint)
+	_tinted_meshes.append(mi)
+	_base_instance_tints.append(tint)
+	return mi
 
 
 func _build_articulated_rig() -> void:
@@ -1534,97 +1728,172 @@ func _build_articulated_rig() -> void:
 	_visual_rig.name = "VisualRig"
 	add_child(_visual_rig)
 
-	var skin_hue_shift: float = _rng.randf_range(-0.04, 0.04)
-	var skin_col := Color(0.44 + skin_hue_shift, 0.54, 0.40)
-	var coat_choices: Array[Color] = [
-		Color(0.24, 0.28, 0.22),
-		Color(0.26, 0.22, 0.21),
-		Color(0.21, 0.24, 0.29),
-		Color(0.32, 0.25, 0.19),
-	]
-	var coat_col: Color = coat_choices[_rng.randi() % coat_choices.size()]
-	var pants_col := Color(0.16, 0.17, 0.20)
-	var eye_col := Color(1.0, 0.48, 0.12)
-	var eye_emit := Color(1.0, 0.35, 0.08)
+	var arch_key: String = str(int(archetype))
+	var base_skin_col: Color = GrimeMaterials.CORPSE_SKIN
+	var blood_amt: float = 0.28
+	var base_shirt_col := Color(0.32, 0.31, 0.26)
+	var base_pants_col := Color(0.16, 0.17, 0.19)
+	var eye_col := Color(1.0, 0.56, 0.18)
 
 	match archetype:
 		Archetype.VOLATILE_RUNNER:
-			skin_col = Color(0.24, 0.16, 0.14)
-			coat_col = Color(0.16, 0.11, 0.10)
-			pants_col = Color(0.12, 0.10, 0.11)
-			eye_col = Color(1.0, 0.78, 0.16)
-			eye_emit = Color(1.0, 0.54, 0.08)
+			base_skin_col = Color(0.24, 0.17, 0.15)
+			blood_amt = 0.40
+			base_shirt_col = Color(0.18, 0.13, 0.12)
+			base_pants_col = Color(0.12, 0.10, 0.11)
+			eye_col = Color(1.0, 0.78, 0.18)
 		Archetype.ARMORED_BRUTE:
-			skin_col = Color(0.36, 0.42, 0.38)
-			coat_col = Color(0.17, 0.19, 0.22)
-			pants_col = Color(0.14, 0.15, 0.18)
-			eye_col = Color(1.0, 0.24, 0.18)
-			eye_emit = Color(1.0, 0.16, 0.12)
+			base_skin_col = Color(0.42, 0.46, 0.42)
+			blood_amt = 0.22
+			base_shirt_col = Color(0.20, 0.22, 0.24)
+			base_pants_col = Color(0.15, 0.16, 0.18)
+			eye_col = Color(1.0, 0.26, 0.18)
 		Archetype.ACID_SPITTER:
-			skin_col = Color(0.42, 0.62, 0.28)
-			coat_col = Color(0.18, 0.26, 0.17)
-			pants_col = Color(0.14, 0.18, 0.14)
-			eye_col = Color(0.58, 1.0, 0.18)
-			eye_emit = Color(0.42, 1.0, 0.12)
+			base_skin_col = Color(0.42, 0.58, 0.30)
+			blood_amt = 0.18
+			base_shirt_col = Color(0.20, 0.27, 0.18)
+			base_pants_col = Color(0.14, 0.18, 0.14)
+			eye_col = Color(0.58, 1.0, 0.20)
 
-	var mat_skin := MeshBuilder.create_flat_material(skin_col, 0.90, 0.02)
-	var mat_coat := MeshBuilder.create_flat_material(coat_col, 0.92, 0.04)
-	var mat_pants := MeshBuilder.create_flat_material(pants_col, 0.94, 0.02)
-	var mat_eyes := MeshBuilder.create_flat_material(eye_col, 0.25, 0.0, eye_emit, 3.2)
-	_register_flash_mat(mat_skin)
-	_register_flash_mat(mat_coat)
-	_register_flash_mat(mat_pants)
+	# Shared ShaderMaterials (instanced per-zombie via instance_tint)
+	var mat_skin: Material = GrimeMaterials.shared("zombie_skin_" + arch_key, func():
+		return GrimeMaterials.corpse_skin(base_skin_col, blood_amt, float(int(archetype)) * 3.1 + 1.0))
+	var mat_shirt: Material = GrimeMaterials.shared("zombie_shirt_" + arch_key, func():
+		return GrimeMaterials.ragged_cloth(base_shirt_col, 0.62, 0.24, 0.07, 0.56, 1.7 + float(int(archetype)), 0.28))
+	var mat_sleeve: Material = GrimeMaterials.shared("zombie_sleeve_" + arch_key, func():
+		return GrimeMaterials.ragged_cloth(base_shirt_col, 0.60, 0.20, -0.21, 0.02, 4.3 + float(int(archetype)), 0.22))
+	var mat_pants: Material = GrimeMaterials.shared("zombie_pants_" + arch_key, func():
+		return GrimeMaterials.ragged_cloth(base_pants_col, 0.68, 0.20, -0.52, 0.04, 7.1 + float(int(archetype)), 0.16))
+	var mat_boots: Material = GrimeMaterials.shared("zombie_boots", func():
+		return GrimeMaterials.leather(Color(0.10, 0.085, 0.07), 0.58))
+	var mat_socket: Material = GrimeMaterials.shared("zombie_socket", func():
+		return MeshBuilder.create_unshaded_material(Color(0.02, 0.02, 0.025)))
+	var mat_teeth: Material = GrimeMaterials.shared("zombie_teeth", func():
+		return MeshBuilder.create_flat_material(Color(0.68, 0.64, 0.52), 0.85, 0.0))
+	var mat_eyes: Material = GrimeMaterials.shared("zombie_eye_" + arch_key, func():
+		return GrimeMaterials.glow(eye_col, 3.2, true))
 
-	MeshBuilder.add_mesh_part(
-		_visual_rig, "Pelvis",
-		MeshBuilder.create_faceted_box(Vector3(0.48, 0.22, 0.28)),
-		mat_pants, Vector3(0.0, 0.84, 0.0)
+	# Per-zombie visual tints
+	var skin_var: float = _rng.randf_range(0.88, 1.08)
+	var skin_tint := Color(
+		skin_var * _rng.randf_range(0.95, 1.05),
+		skin_var * _rng.randf_range(0.94, 1.04),
+		skin_var * _rng.randf_range(0.90, 1.02)
 	)
+	var shirt_tints: Array[Color] = [
+		Color(0.92, 0.95, 0.82), # stained olive-grey
+		Color(1.02, 0.86, 0.78), # faded rust-brown
+		Color(0.78, 0.86, 0.98), # washed-out slate blue
+		Color(0.85, 0.82, 0.76), # ash grime
+		Color(0.96, 0.76, 0.72), # dried blood stain
+	]
+	var shirt_tint: Color = shirt_tints[_rng.randi() % shirt_tints.size()]
+	var pants_tint := Color(_rng.randf_range(0.80, 1.05), _rng.randf_range(0.80, 1.05), _rng.randf_range(0.82, 1.08))
 
+	# Cached procedural gaunt meshes
+	var mesh_pelvis: ArrayMesh = _get_cached_mesh("pelvis", func():
+		return _make_tapered_limb_mesh(0.155, 0.105, 0.175, 0.115, 0.150, 0.100, 0.20, 0.10, 8))
+	var mesh_trouser_leg: ArrayMesh = _get_cached_mesh("trouser_leg", func():
+		return _make_tapered_limb_mesh(0.095, 0.095, 0.078, 0.080, 0.068, 0.070, 0.56, 0.02, 8))
+	var mesh_calf_skin: ArrayMesh = _get_cached_mesh("calf_skin", func():
+		return _make_tapered_limb_mesh(0.060, 0.062, 0.052, 0.056, 0.036, 0.038, 0.36, -0.38, 8))
+	var mesh_boot: ArrayMesh = _get_cached_mesh("boot", func():
+		return MeshBuilder.create_faceted_box(Vector3(0.092, 0.095, 0.195)))
+	var mesh_torso_skin: ArrayMesh = _get_cached_mesh("torso_skin", func():
+		return _make_tapered_limb_mesh(0.225, 0.105, 0.190, 0.120, 0.138, 0.095, 0.54, 0.54, 10))
+	var mesh_torso_shirt: ArrayMesh = _get_cached_mesh("torso_shirt", func():
+		return _make_tapered_limb_mesh(0.242, 0.120, 0.205, 0.135, 0.156, 0.112, 0.52, 0.54, 10))
+	var mesh_neck: ArrayMesh = _get_cached_mesh("neck", func():
+		return _make_tapered_limb_mesh(0.056, 0.058, 0.054, 0.056, 0.064, 0.064, 0.14, 0.10, 7))
+	var mesh_collar: ArrayMesh = _get_cached_mesh("collar", func():
+		return _make_tapered_limb_mesh(0.115, 0.095, 0.145, 0.110, 0.165, 0.120, 0.08, 0.58, 8))
+	var mesh_cranium: ArrayMesh = _get_cached_mesh("cranium", func():
+		return _make_gaunt_cranium_mesh())
+	var mesh_jaw: ArrayMesh = _get_cached_mesh("jaw", func():
+		return _make_tapered_limb_mesh(0.085, 0.095, 0.078, 0.090, 0.062, 0.075, 0.085, 0.04, 7))
+	var mesh_upper_arm: ArrayMesh = _get_cached_mesh("upper_arm", func():
+		return _make_tapered_limb_mesh(0.058, 0.058, 0.048, 0.048, 0.042, 0.042, 0.30, 0.0, 7))
+	var mesh_sleeve: ArrayMesh = _get_cached_mesh("sleeve", func():
+		return _make_tapered_limb_mesh(0.074, 0.074, 0.066, 0.066, 0.062, 0.062, 0.23, 0.01, 7))
+	var mesh_forearm: ArrayMesh = _get_cached_mesh("forearm", func():
+		return _make_tapered_limb_mesh(0.045, 0.045, 0.038, 0.038, 0.029, 0.031, 0.30, 0.0, 7))
+	var mesh_hand: ArrayMesh = _get_cached_mesh("hand", func():
+		return MeshBuilder.create_faceted_box(Vector3(0.042, 0.082, 0.058)))
+	var mesh_finger: ArrayMesh = _get_cached_mesh("finger", func():
+		return _make_tapered_limb_mesh(0.011, 0.011, 0.009, 0.009, 0.006, 0.006, 0.068, 0.0, 5))
+
+	# Pelvis (narrow gaunt hips)
+	_add_tinted_part(_visual_rig, "Pelvis", mesh_pelvis, mat_pants, pants_tint, Vector3(0.0, 0.84, 0.0))
+
+	# Legs (tattered trousers + bare mottled corpse ankles + dark leather boots)
 	_left_leg_pivot = Node3D.new()
 	_left_leg_pivot.name = "LeftLegPivot"
-	_left_leg_pivot.position = Vector3(-0.15, 0.78, 0.0)
+	_left_leg_pivot.position = Vector3(-0.13, 0.78, 0.0)
 	_visual_rig.add_child(_left_leg_pivot)
-	MeshBuilder.add_mesh_part(_left_leg_pivot, "LeftLeg", MeshBuilder.create_faceted_box(Vector3(0.18, 0.78, 0.20)), mat_pants, Vector3(0.0, -0.39, 0.0))
+	_add_tinted_part(_left_leg_pivot, "TrouserL", mesh_trouser_leg, mat_pants, pants_tint, Vector3.ZERO)
+	_add_tinted_part(_left_leg_pivot, "CalfL", mesh_calf_skin, mat_skin, skin_tint, Vector3.ZERO)
+	MeshBuilder.add_mesh_part(_left_leg_pivot, "BootL", mesh_boot, mat_boots, Vector3(0.0, -0.73, 0.035))
 
 	_right_leg_pivot = Node3D.new()
 	_right_leg_pivot.name = "RightLegPivot"
-	_right_leg_pivot.position = Vector3(0.15, 0.78, 0.0)
+	_right_leg_pivot.position = Vector3(0.13, 0.78, 0.0)
 	_visual_rig.add_child(_right_leg_pivot)
-	MeshBuilder.add_mesh_part(_right_leg_pivot, "RightLeg", MeshBuilder.create_faceted_box(Vector3(0.18, 0.78, 0.20)), mat_pants, Vector3(0.0, -0.39, 0.0))
+	_add_tinted_part(_right_leg_pivot, "TrouserR", mesh_trouser_leg, mat_pants, pants_tint, Vector3.ZERO)
+	_add_tinted_part(_right_leg_pivot, "CalfR", mesh_calf_skin, mat_skin, skin_tint, Vector3.ZERO)
+	MeshBuilder.add_mesh_part(_right_leg_pivot, "BootR", mesh_boot, mat_boots, Vector3(0.0, -0.73, 0.035))
 
+	# Torso (narrow waist, gaunt ribcage, layered ragged shirt + torn collar)
 	_torso_pivot = Node3D.new()
 	_torso_pivot.name = "TorsoPivot"
-	_torso_pivot.position = Vector3(0.0, 0.92, 0.0)
+	_torso_pivot.position = Vector3(0.0, 0.90, 0.0)
+	_torso_pivot.rotation.x = 0.20
 	_visual_rig.add_child(_torso_pivot)
 
-	MeshBuilder.add_mesh_part(_torso_pivot, "Chest", MeshBuilder.create_faceted_box(Vector3(0.56, 0.56, 0.30)), mat_coat, Vector3(0.0, 0.28, 0.0))
-	MeshBuilder.add_mesh_part(_torso_pivot, "Shoulders", MeshBuilder.create_faceted_box(Vector3(0.68, 0.16, 0.32)), mat_coat, Vector3(0.0, 0.50, 0.0))
+	_add_tinted_part(_torso_pivot, "Ribcage", mesh_torso_skin, mat_skin, skin_tint, Vector3.ZERO)
+	_add_tinted_part(_torso_pivot, "TornShirt", mesh_torso_shirt, mat_shirt, shirt_tint, Vector3.ZERO)
+	_add_tinted_part(_torso_pivot, "TornCollar", mesh_collar, mat_shirt, shirt_tint, Vector3.ZERO)
+	_add_tinted_part(_torso_pivot, "Neck", mesh_neck, mat_skin, skin_tint, Vector3(0.0, 0.54, 0.02), Vector3(12.0, 0.0, 0.0))
 
+	# Head (gaunt cheekbones, hollowed dark eye sockets, faint glowing pinpricks, sunken mouth/teeth, slack jaw)
 	_head_pivot = Node3D.new()
 	_head_pivot.name = "HeadPivot"
-	_head_pivot.position = Vector3(0.0, 0.60, 0.03)
+	_head_pivot.position = Vector3(0.0, 0.60, 0.04)
+	_head_pivot.rotation.z = _head_tilt_offset
+	_head_pivot.rotation.y = _head_yaw_offset
 	_torso_pivot.add_child(_head_pivot)
 
-	MeshBuilder.add_mesh_part(_head_pivot, "Cranium", MeshBuilder.create_faceted_box(Vector3(0.36, 0.36, 0.36)), mat_skin, Vector3(0.0, 0.20, 0.0))
-	MeshBuilder.add_mesh_part(_head_pivot, "Jaw", MeshBuilder.create_faceted_box(Vector3(0.28, 0.12, 0.28)), mat_skin, Vector3(0.0, 0.04, 0.05))
-	var eye_mesh := MeshBuilder.create_faceted_box(Vector3(0.075, 0.055, 0.04))
-	MeshBuilder.add_mesh_part(_head_pivot, "EyeL", eye_mesh, mat_eyes, Vector3(-0.085, 0.22, 0.18), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(_head_pivot, "EyeR", eye_mesh, mat_eyes, Vector3(0.085, 0.22, 0.18), Vector3.ZERO, false)
+	_add_tinted_part(_head_pivot, "Cranium", mesh_cranium, mat_skin, skin_tint, Vector3.ZERO)
+	_add_tinted_part(_head_pivot, "Jaw", mesh_jaw, mat_skin, skin_tint, Vector3(0.0, 0.048, 0.030), Vector3(16.0, 0.0, 0.0))
+	MeshBuilder.add_mesh_part(_head_pivot, "MouthCavity", MeshBuilder.create_faceted_box(Vector3(0.095, 0.042, 0.05)), mat_socket, Vector3(0.0, 0.095, 0.112), Vector3.ZERO, false)
+	for t_i in range(-1, 2):
+		MeshBuilder.add_mesh_part(_head_pivot, "Tooth_%d" % t_i, MeshBuilder.create_faceted_box(Vector3(0.016, 0.022, 0.018)), mat_teeth, Vector3(float(t_i) * 0.028, 0.106, 0.132), Vector3.ZERO, false)
 
+	var socket_mesh := MeshBuilder.create_faceted_sphere(0.036, 6, 4)
+	MeshBuilder.add_mesh_part(_head_pivot, "SocketL", socket_mesh, mat_socket, Vector3(-0.056, 0.212, 0.122), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_head_pivot, "SocketR", socket_mesh, mat_socket, Vector3(0.056, 0.212, 0.122), Vector3.ZERO, false)
+
+	var eye_pinprick := SphereMesh.new()
+	eye_pinprick.radius = 0.017
+	eye_pinprick.height = 0.034
+	eye_pinprick.radial_segments = 6
+	eye_pinprick.rings = 4
+	MeshBuilder.add_mesh_part(_head_pivot, "EyeL", eye_pinprick, mat_eyes, Vector3(-0.056, 0.212, 0.155), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_head_pivot, "EyeR", eye_pinprick, mat_eyes, Vector3(0.056, 0.212, 0.155), Vector3.ZERO, false)
+
+	# Arms with bent elbows & splayed claw-like fingers
 	_left_arm_pivot = Node3D.new()
 	_left_arm_pivot.name = "LeftArmPivot"
-	_left_arm_pivot.position = Vector3(-0.39, 0.48, 0.0)
+	_left_arm_pivot.position = Vector3(-0.27, 0.50, 0.01)
+	_left_arm_pivot.rotation.x = -0.68 + _arm_asym
 	_torso_pivot.add_child(_left_arm_pivot)
-	MeshBuilder.add_mesh_part(_left_arm_pivot, "UpperArmL", MeshBuilder.create_faceted_box(Vector3(0.15, 0.36, 0.15)), mat_coat, Vector3(0.0, -0.16, 0.0))
-	MeshBuilder.add_mesh_part(_left_arm_pivot, "ForeArmL", MeshBuilder.create_faceted_box(Vector3(0.13, 0.36, 0.13)), mat_skin, Vector3(0.0, -0.48, 0.03))
+	_build_arm_limb(_left_arm_pivot, "L", mesh_upper_arm, mesh_sleeve, mesh_forearm, mesh_hand, mesh_finger, mat_skin, mat_sleeve, skin_tint, shirt_tint)
 
 	_right_arm_pivot = Node3D.new()
 	_right_arm_pivot.name = "RightArmPivot"
-	_right_arm_pivot.position = Vector3(0.39, 0.48, 0.0)
+	_right_arm_pivot.position = Vector3(0.27, 0.50, 0.01)
+	_right_arm_pivot.rotation.x = -0.54 - _arm_asym
 	_torso_pivot.add_child(_right_arm_pivot)
-	MeshBuilder.add_mesh_part(_right_arm_pivot, "UpperArmR", MeshBuilder.create_faceted_box(Vector3(0.15, 0.36, 0.15)), mat_coat, Vector3(0.0, -0.16, 0.0))
-	MeshBuilder.add_mesh_part(_right_arm_pivot, "ForeArmR", MeshBuilder.create_faceted_box(Vector3(0.13, 0.36, 0.13)), mat_skin, Vector3(0.0, -0.48, 0.03))
+	_build_arm_limb(_right_arm_pivot, "R", mesh_upper_arm, mesh_sleeve, mesh_forearm, mesh_hand, mesh_finger, mat_skin, mat_sleeve, skin_tint, shirt_tint)
 
 	# Archetype-specific visual accessories & telegraphs
 	match archetype:
@@ -1635,11 +1904,11 @@ func _build_articulated_rig() -> void:
 			var mat_core := MeshBuilder.create_flat_material(
 				Color(1.0, 0.84, 0.28), 0.15, 0.0, Color(1.0, 0.72, 0.18), 4.2
 			)
-			MeshBuilder.add_mesh_part(_torso_pivot, "EmberChestCore", MeshBuilder.create_faceted_sphere(0.22, 7, 5), mat_ember, Vector3(0.0, 0.30, 0.14), Vector3.ZERO, false)
-			MeshBuilder.add_mesh_part(_torso_pivot, "EmberInnerCore", MeshBuilder.create_faceted_sphere(0.12, 6, 4), mat_core, Vector3(0.0, 0.30, 0.24), Vector3.ZERO, false)
-			MeshBuilder.add_mesh_part(_torso_pivot, "EmberBackNode", MeshBuilder.create_faceted_sphere(0.18, 6, 4), mat_ember, Vector3(0.0, 0.34, -0.18), Vector3.ZERO, false)
-			MeshBuilder.add_mesh_part(_torso_pivot, "EmberShoulderL", MeshBuilder.create_faceted_sphere(0.11, 6, 4), mat_ember, Vector3(-0.30, 0.56, 0.04), Vector3.ZERO, false)
-			MeshBuilder.add_mesh_part(_torso_pivot, "EmberShoulderR", MeshBuilder.create_faceted_sphere(0.11, 6, 4), mat_ember, Vector3(0.30, 0.56, 0.04), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_torso_pivot, "EmberChestCore", MeshBuilder.create_faceted_sphere(0.19, 7, 5), mat_ember, Vector3(0.0, 0.30, 0.11), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_torso_pivot, "EmberInnerCore", MeshBuilder.create_faceted_sphere(0.10, 6, 4), mat_core, Vector3(0.0, 0.30, 0.20), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_torso_pivot, "EmberBackNode", MeshBuilder.create_faceted_sphere(0.16, 6, 4), mat_ember, Vector3(0.0, 0.34, -0.15), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_torso_pivot, "EmberShoulderL", MeshBuilder.create_faceted_sphere(0.095, 6, 4), mat_ember, Vector3(-0.23, 0.52, 0.03), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_torso_pivot, "EmberShoulderR", MeshBuilder.create_faceted_sphere(0.095, 6, 4), mat_ember, Vector3(0.23, 0.52, 0.03), Vector3.ZERO, false)
 			if not _is_headless():
 				_accent_light = OmniLight3D.new()
 				_accent_light.position = Vector3(0.0, 0.32, 0.24)
@@ -1650,30 +1919,31 @@ func _build_articulated_rig() -> void:
 				_torso_pivot.add_child(_accent_light)
 
 		Archetype.ARMORED_BRUTE:
-			var mat_armor := MeshBuilder.create_flat_material(Color(0.24, 0.27, 0.31), 0.52, 0.68)
-			var mat_trim := MeshBuilder.create_flat_material(Color(0.88, 0.64, 0.14), 0.65, 0.20)
-			_register_flash_mat(mat_armor)
+			var mat_armor: Material = GrimeMaterials.shared("brute_armor_metal", func():
+				return GrimeMaterials.rusted_metal(Color(0.24, 0.27, 0.30), 0.52, 0.82, GrimeMaterials.Space.OBJECT, 1.8))
+			var mat_trim: Material = GrimeMaterials.shared("brute_armor_trim", func():
+				return GrimeMaterials.painted_metal(Color(0.72, 0.48, 0.10), 0.42, 0.65, GrimeMaterials.Space.OBJECT, 2.4))
 
 			# Heavy bolted chestplate, backplate, shoulder pauldrons, arm bracers, and welded helm
-			var p_chest := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorChestPlate", MeshBuilder.create_faceted_box(Vector3(0.66, 0.52, 0.16)), mat_armor, Vector3(0.0, 0.30, 0.19))
-			var p_stripe := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorChestStripe", MeshBuilder.create_faceted_box(Vector3(0.56, 0.09, 0.19)), mat_trim, Vector3(0.0, 0.38, 0.20), Vector3.ZERO, false)
-			var p_back := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorBackPlate", MeshBuilder.create_faceted_box(Vector3(0.62, 0.48, 0.14)), mat_armor, Vector3(0.0, 0.32, -0.19))
-			var p_sh_l := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorPauldronL", MeshBuilder.create_faceted_box(Vector3(0.28, 0.26, 0.36)), mat_armor, Vector3(-0.44, 0.54, 0.0), Vector3(0.0, 0.0, 12.0))
-			var p_sh_r := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorPauldronR", MeshBuilder.create_faceted_box(Vector3(0.28, 0.26, 0.36)), mat_armor, Vector3(0.44, 0.54, 0.0), Vector3(0.0, 0.0, -12.0))
-			var p_arm_l := MeshBuilder.add_mesh_part(_left_arm_pivot, "ArmorBracerL", MeshBuilder.create_faceted_box(Vector3(0.19, 0.32, 0.19)), mat_armor, Vector3(0.0, -0.45, 0.03))
-			var p_arm_r := MeshBuilder.add_mesh_part(_right_arm_pivot, "ArmorBracerR", MeshBuilder.create_faceted_box(Vector3(0.19, 0.32, 0.19)), mat_armor, Vector3(0.0, -0.45, 0.03))
-			var p_helm := MeshBuilder.add_mesh_part(_head_pivot, "ArmorHelmet", MeshBuilder.create_faceted_box(Vector3(0.44, 0.26, 0.44)), mat_armor, Vector3(0.0, 0.30, 0.0))
-			var p_visor := MeshBuilder.add_mesh_part(_head_pivot, "ArmorBrowGuard", MeshBuilder.create_faceted_box(Vector3(0.46, 0.07, 0.12)), mat_trim, Vector3(0.0, 0.30, 0.20), Vector3.ZERO, false)
+			var p_chest := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorChestPlate", MeshBuilder.create_faceted_box(Vector3(0.56, 0.48, 0.14)), mat_armor, Vector3(0.0, 0.31, 0.15))
+			var p_stripe := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorChestStripe", MeshBuilder.create_faceted_box(Vector3(0.48, 0.08, 0.16)), mat_trim, Vector3(0.0, 0.38, 0.16), Vector3.ZERO, false)
+			var p_back := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorBackPlate", MeshBuilder.create_faceted_box(Vector3(0.52, 0.44, 0.12)), mat_armor, Vector3(0.0, 0.32, -0.15))
+			var p_sh_l := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorPauldronL", MeshBuilder.create_faceted_box(Vector3(0.24, 0.22, 0.30)), mat_armor, Vector3(-0.34, 0.52, 0.0), Vector3(0.0, 0.0, 14.0))
+			var p_sh_r := MeshBuilder.add_mesh_part(_torso_pivot, "ArmorPauldronR", MeshBuilder.create_faceted_box(Vector3(0.24, 0.22, 0.30)), mat_armor, Vector3(0.34, 0.52, 0.0), Vector3(0.0, 0.0, -14.0))
+			var p_arm_l := MeshBuilder.add_mesh_part(_left_arm_pivot, "ArmorBracerL", MeshBuilder.create_faceted_box(Vector3(0.14, 0.28, 0.14)), mat_armor, Vector3(0.0, -0.42, 0.08), Vector3(-28.0, 0.0, 0.0))
+			var p_arm_r := MeshBuilder.add_mesh_part(_right_arm_pivot, "ArmorBracerR", MeshBuilder.create_faceted_box(Vector3(0.14, 0.28, 0.14)), mat_armor, Vector3(0.0, -0.42, 0.08), Vector3(-28.0, 0.0, 0.0))
+			var p_helm := MeshBuilder.add_mesh_part(_head_pivot, "ArmorHelmet", MeshBuilder.create_faceted_box(Vector3(0.34, 0.22, 0.36)), mat_armor, Vector3(0.0, 0.29, 0.0))
+			var p_visor := MeshBuilder.add_mesh_part(_head_pivot, "ArmorBrowGuard", MeshBuilder.create_faceted_box(Vector3(0.36, 0.06, 0.10)), mat_trim, Vector3(0.0, 0.28, 0.16), Vector3.ZERO, false)
 			_armor_plate_nodes = [p_chest, p_stripe, p_back, p_sh_l, p_sh_r, p_arm_l, p_arm_r, p_helm, p_visor]
 
 		Archetype.ACID_SPITTER:
 			var mat_sac := MeshBuilder.create_flat_material(
 				Color(0.46, 0.96, 0.18), 0.22, 0.0, Color(0.38, 0.94, 0.12), 2.8
 			)
-			MeshBuilder.add_mesh_part(_torso_pivot, "AcidSacMain", MeshBuilder.create_faceted_sphere(0.26, 7, 5), mat_sac, Vector3(0.0, 0.40, -0.24), Vector3.ZERO, false)
-			MeshBuilder.add_mesh_part(_torso_pivot, "AcidSacL", MeshBuilder.create_faceted_sphere(0.16, 6, 4), mat_sac, Vector3(-0.24, 0.50, -0.14), Vector3.ZERO, false)
-			MeshBuilder.add_mesh_part(_torso_pivot, "AcidSacR", MeshBuilder.create_faceted_sphere(0.15, 6, 4), mat_sac, Vector3(0.24, 0.46, -0.16), Vector3.ZERO, false)
-			MeshBuilder.add_mesh_part(_head_pivot, "AcidJawGlow", MeshBuilder.create_faceted_box(Vector3(0.22, 0.10, 0.16)), mat_sac, Vector3(0.0, 0.03, 0.16), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_torso_pivot, "AcidSacMain", MeshBuilder.create_faceted_sphere(0.23, 7, 5), mat_sac, Vector3(0.0, 0.40, -0.20), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_torso_pivot, "AcidSacL", MeshBuilder.create_faceted_sphere(0.14, 6, 4), mat_sac, Vector3(-0.20, 0.48, -0.12), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_torso_pivot, "AcidSacR", MeshBuilder.create_faceted_sphere(0.13, 6, 4), mat_sac, Vector3(0.20, 0.45, -0.14), Vector3.ZERO, false)
+			MeshBuilder.add_mesh_part(_head_pivot, "AcidJawGlow", MeshBuilder.create_faceted_box(Vector3(0.14, 0.06, 0.12)), mat_sac, Vector3(0.0, 0.06, 0.10), Vector3.ZERO, false)
 			if not _is_headless():
 				_accent_light = OmniLight3D.new()
 				_accent_light.position = Vector3(0.0, 0.42, -0.28)
@@ -1682,6 +1952,43 @@ func _build_articulated_rig() -> void:
 				_accent_light.omni_range = 4.8
 				_accent_light.shadow_enabled = false
 				_torso_pivot.add_child(_accent_light)
+
+
+func _build_arm_limb(
+	arm_pivot: Node3D,
+	side: String,
+	mesh_upper_arm: ArrayMesh,
+	mesh_sleeve: ArrayMesh,
+	mesh_forearm: ArrayMesh,
+	mesh_hand: ArrayMesh,
+	mesh_finger: ArrayMesh,
+	mat_skin: Material,
+	mat_sleeve: Material,
+	skin_tint: Color,
+	shirt_tint: Color
+) -> void:
+	_add_tinted_part(arm_pivot, "UpperArm" + side, mesh_upper_arm, mat_skin, skin_tint, Vector3.ZERO)
+	_add_tinted_part(arm_pivot, "Sleeve" + side, mesh_sleeve, mat_sleeve, shirt_tint, Vector3.ZERO)
+
+	var elbow := Node3D.new()
+	elbow.name = "Elbow" + side
+	elbow.position = Vector3(0.0, -0.28, 0.0)
+	elbow.rotation_degrees = Vector3(-28.0, 0.0, 0.0)
+	arm_pivot.add_child(elbow)
+
+	_add_tinted_part(elbow, "ForeArm" + side, mesh_forearm, mat_skin, skin_tint, Vector3.ZERO)
+	_add_tinted_part(elbow, "Hand" + side, mesh_hand, mat_skin, skin_tint, Vector3(0.0, -0.32, 0.01))
+	for f_idx in range(-1, 2):
+		var spread: float = float(f_idx) * 14.0
+		_add_tinted_part(
+			elbow,
+			"Finger%s_%d" % [side, f_idx + 1],
+			mesh_finger,
+			mat_skin,
+			skin_tint,
+			Vector3(float(f_idx) * 0.015, -0.355, 0.022),
+			Vector3(-18.0, 0.0, spread)
+		)
 
 
 func _build_hitboxes() -> void:

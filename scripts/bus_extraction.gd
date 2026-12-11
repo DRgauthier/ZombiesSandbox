@@ -73,10 +73,10 @@ var _door_blocker_col: CollisionShape3D
 var _ramp_col: CollisionShape3D
 var _extraction_area: Area3D
 
-var _mat_hazard_on: StandardMaterial3D
-var _mat_hazard_off: StandardMaterial3D
-var _mat_evac_sign_on: StandardMaterial3D
-var _mat_evac_sign_off: StandardMaterial3D
+var _mat_hazard_on: Material
+var _mat_hazard_off: Material
+var _mat_evac_sign_on: Material
+var _mat_evac_sign_off: Material
 var _sign_mesh: MeshInstance3D
 
 
@@ -422,7 +422,7 @@ func _update_visual_animations(delta: float) -> void:
 	# Flashing amber hazard lights (rapid blink during BOARDING, steady during INBOUND/DEPARTING)
 	var blink_period: float = 0.42 if state == BusState.BOARDING else 0.72
 	var blink_on: bool = fmod(_hazard_time, blink_period) < (blink_period * 0.52)
-	var h_mat: StandardMaterial3D = _mat_hazard_on if blink_on else _mat_hazard_off
+	var h_mat: Material = _mat_hazard_on if blink_on else _mat_hazard_off
 	for hm in _hazard_meshes:
 		if is_instance_valid(hm):
 			hm.material_override = h_mat
@@ -466,31 +466,91 @@ func _build_fortified_bus() -> void:
 	_chassis_root.name = "FortifiedBusChassis"
 	add_child(_chassis_root)
 
-	var mat_armor_dark := MeshBuilder.create_flat_material(Color(0.18, 0.23, 0.28), 0.72, 0.36)
-	var mat_hull_upper := MeshBuilder.create_flat_material(Color(0.58, 0.57, 0.52), 0.82, 0.14)
-	var mat_stripe := MeshBuilder.create_flat_material(Color(0.86, 0.58, 0.12), 0.74, 0.12)
-	var mat_steel := MeshBuilder.create_flat_material(Color(0.24, 0.26, 0.30), 0.58, 0.55)
-	var mat_dark_metal := MeshBuilder.create_flat_material(Color(0.11, 0.12, 0.14), 0.62, 0.52)
-	var mat_rust_plate := MeshBuilder.create_flat_material(Color(0.38, 0.25, 0.18), 0.84, 0.28)
-	var mat_interior_floor := MeshBuilder.create_flat_material(Color(0.19, 0.21, 0.23), 0.90, 0.10)
-	var mat_seat := MeshBuilder.create_flat_material(Color(0.26, 0.34, 0.42), 0.88, 0.05)
-	var mat_tire := MeshBuilder.create_flat_material(Color(0.08, 0.08, 0.09), 0.95, 0.02)
-	var mat_hub := MeshBuilder.create_flat_material(Color(0.46, 0.49, 0.54), 0.42, 0.68)
-	var mat_glass_tint := MeshBuilder.create_flat_material(Color(0.14, 0.20, 0.24), 0.35, 0.20)
-	var mat_headlight := MeshBuilder.create_flat_material(
-		Color(1.0, 0.96, 0.82), 0.15, 0.0, Color(1.0, 0.92, 0.72), 4.2
+	var mat_armor_dark := GrimeMaterials.shared(
+		"ebus_armor_dark",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.16, 0.21, 0.25), 0.48, 0.60, GrimeMaterials.Space.OBJECT, 1.2)
 	)
-	var mat_taillight := MeshBuilder.create_flat_material(
-		Color(0.95, 0.14, 0.12), 0.20, 0.0, Color(1.0, 0.14, 0.10), 2.8
+	var mat_hull_upper := GrimeMaterials.shared(
+		"ebus_hull_upper",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.48, 0.47, 0.42), 0.40, 0.56, GrimeMaterials.Space.OBJECT, 1.2)
 	)
-	_mat_hazard_on = MeshBuilder.create_flat_material(
-		Color(1.0, 0.66, 0.10), 0.18, 0.0, Color(1.0, 0.56, 0.04), 4.2
+	var mat_stripe := GrimeMaterials.shared(
+		"ebus_stripe",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.74, 0.46, 0.10), 0.42, 0.62, GrimeMaterials.Space.OBJECT, 1.5)
 	)
-	_mat_hazard_off = MeshBuilder.create_flat_material(Color(0.36, 0.22, 0.06), 0.72, 0.10)
-	_mat_evac_sign_on = MeshBuilder.create_flat_material(
-		Color(0.24, 0.98, 0.54), 0.18, 0.0, Color(0.20, 0.96, 0.48), 3.4
+	var mat_steel := GrimeMaterials.shared(
+		"ebus_steel",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.24, 0.26, 0.28), 0.56, 0.82, GrimeMaterials.Space.OBJECT, 1.8)
 	)
-	_mat_evac_sign_off = MeshBuilder.create_flat_material(Color(0.14, 0.34, 0.22), 0.70, 0.10)
+	var mat_dark_metal := GrimeMaterials.shared(
+		"ebus_dark_metal",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.13, 0.14, 0.15), 0.54, 0.80, GrimeMaterials.Space.OBJECT, 2.0)
+	)
+	var mat_rust_plate := GrimeMaterials.shared(
+		"ebus_rust_plate",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.28, 0.20, 0.16), 0.72, 0.78, GrimeMaterials.Space.OBJECT, 2.0)
+	)
+	var mat_interior_floor := GrimeMaterials.shared(
+		"ebus_floor",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.17, 0.18, 0.19), 0.45, 0.65, GrimeMaterials.Space.OBJECT, 2.2)
+	)
+	var mat_seat := GrimeMaterials.shared(
+		"ebus_seat",
+		func() -> Material:
+			return GrimeMaterials.leather(Color(0.20, 0.26, 0.32), 0.65)
+	)
+	var mat_tire := GrimeMaterials.shared(
+		"ebus_tire",
+		func() -> Material:
+			return GrimeMaterials.leather(Color(0.07, 0.07, 0.075), 0.78)
+	)
+	var mat_hub := GrimeMaterials.shared(
+		"ebus_hub",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.36, 0.38, 0.40), 0.42, 0.85, GrimeMaterials.Space.OBJECT, 2.6)
+	)
+	var mat_glass_tint := GrimeMaterials.shared(
+		"ebus_glass",
+		func() -> Material:
+			return GrimeMaterials.grimy_glass(Color(0.09, 0.13, 0.14), 0.38, Color(0.25, 0.42, 0.30), 0.25)
+	)
+	var mat_headlight := GrimeMaterials.shared(
+		"ebus_headlight",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(1.0, 0.90, 0.68), 4.0, 0.12, 5.2, Color(0.22, 0.20, 0.14))
+	)
+	var mat_taillight := GrimeMaterials.shared(
+		"ebus_taillight",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(1.0, 0.14, 0.10), 2.8, 0.10, 9.1, Color(0.18, 0.03, 0.02))
+	)
+	_mat_hazard_on = GrimeMaterials.shared(
+		"ebus_hazard_on",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(1.0, 0.56, 0.06), 4.0, 0.15, 3.3, Color(0.22, 0.10, 0.02))
+	)
+	_mat_hazard_off = GrimeMaterials.shared(
+		"ebus_hazard_off",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.28, 0.16, 0.05), 0.35, 0.4, GrimeMaterials.Space.OBJECT, 3.0)
+	)
+	_mat_evac_sign_on = GrimeMaterials.shared(
+		"ebus_evac_on",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(0.20, 0.94, 0.48), 3.2, 0.18, 14.3, Color(0.04, 0.14, 0.07))
+	)
+	_mat_evac_sign_off = GrimeMaterials.shared(
+		"ebus_evac_off",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.12, 0.28, 0.18), 0.35, 0.4, GrimeMaterials.Space.OBJECT, 3.0)
+	)
 
 	# --- 1) Floor Deck, Roof Slab, Front & Rear Bulkheads (hollow walkable cabin!) ---
 	MeshBuilder.add_mesh_part(_chassis_root, "CabinFloor", MeshBuilder.create_faceted_box(Vector3(3.12, 0.22, 10.7)), mat_interior_floor, Vector3(0.0, 0.11, 0.0))
@@ -672,10 +732,18 @@ func _build_fortified_bus() -> void:
 	_beacon_waypoint_marker.position = Vector3(0.0, 4.4, 1.0)
 	add_child(_beacon_waypoint_marker)
 
-	# --- 7) 6 Spinning Low-Poly Wheels ---
+	# --- 7) 6 Spinning Smooth Wheels ---
 	_wheel_pivots.clear()
-	var tire_m := MeshBuilder.create_faceted_cylinder(0.56, 0.56, 0.38, 10)
-	var hub_m := MeshBuilder.create_faceted_cylinder(0.28, 0.28, 0.42, 6)
+	var tire_m := CylinderMesh.new()
+	tire_m.top_radius = 0.56
+	tire_m.bottom_radius = 0.56
+	tire_m.height = 0.38
+	tire_m.radial_segments = 16
+	var hub_m := CylinderMesh.new()
+	hub_m.top_radius = 0.28
+	hub_m.bottom_radius = 0.28
+	hub_m.height = 0.42
+	hub_m.radial_segments = 12
 	var wheel_coords: Array[Vector3] = [
 		Vector3(-1.54, 0.56, 3.55),
 		Vector3(1.54, 0.56, 3.55),

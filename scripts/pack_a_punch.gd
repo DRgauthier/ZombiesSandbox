@@ -534,18 +534,44 @@ func _update_status_label() -> void:
 
 
 func _build_kiosk_mesh() -> void:
-	var mat_chassis := MeshBuilder.create_flat_material(Color(0.24, 0.11, 0.18), 0.62, 0.42)
-	var mat_steel := MeshBuilder.create_flat_material(Color(0.30, 0.33, 0.38), 0.42, 0.72)
-	var mat_dark := MeshBuilder.create_flat_material(Color(0.12, 0.13, 0.16), 0.68, 0.48)
-	var mat_brass := MeshBuilder.create_flat_material(Color(0.80, 0.62, 0.24), 0.35, 0.76)
-	var mat_violet_glow := MeshBuilder.create_flat_material(
-		Color(0.96, 0.32, 0.94), 0.15, 0.0, Color(0.96, 0.26, 0.94), 3.6
+	var mat_chassis := GrimeMaterials.shared(
+		"pap_chassis",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.24, 0.08, 0.12), 0.42, 0.55, GrimeMaterials.Space.OBJECT, 2.0)
 	)
-	var mat_gold_glow := MeshBuilder.create_flat_material(
-		Color(1.0, 0.84, 0.32), 0.20, 0.0, Color(1.0, 0.78, 0.24), 2.8
+	var mat_steel := GrimeMaterials.shared(
+		"pap_steel",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.26, 0.27, 0.29), 0.52, 0.82, GrimeMaterials.Space.OBJECT, 2.2)
 	)
+	var mat_dark := GrimeMaterials.shared(
+		"pap_dark",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.12, 0.13, 0.14), 0.58, 0.78, GrimeMaterials.Space.OBJECT, 2.8)
+	)
+	var mat_brass := GrimeMaterials.shared(
+		"pap_brass",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.68, 0.50, 0.18), 0.30, 0.55, GrimeMaterials.Space.OBJECT, 2.5)
+	)
+	var mat_violet_glow := GrimeMaterials.shared(
+		"pap_violet_glow",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(0.95, 0.28, 0.92), 3.2, 0.22, 23.1, Color(0.14, 0.03, 0.14))
+	)
+	var mat_cyan_glow := GrimeMaterials.shared(
+		"pap_cyan_glow",
+		func() -> Material:
+			return GrimeMaterials.glow(Color(0.28, 0.90, 1.0), 3.6)
+	)
+	var mat_tube_glass := GrimeMaterials.shared(
+		"pap_tube_glass",
+		func() -> Material:
+			return GrimeMaterials.grimy_glass(Color(0.08, 0.10, 0.12), 0.32, Color(0.22, 0.84, 1.0), 0.55)
+	)
+	var mat_marquee_glow := GrimeMaterials.emissive_sign(Color(1.0, 0.72, 0.22), 2.4, 0.18, 7.7, Color(0.18, 0.10, 0.02))
 
-	# Solid machine collision box (Layer 1: World)
+	# Solid machine collision box (Layer 1: World) — kept intact
 	MeshBuilder.add_static_box(
 		self, "KioskCollisionBody",
 		Vector3(1.90, 2.55, 1.15), mat_chassis,
@@ -556,55 +582,138 @@ func _build_kiosk_mesh() -> void:
 	vis.name = "KioskVisuals"
 	add_child(vis)
 
-	# Heavy industrial pedestal & side armored columns framing the central forge chute
-	MeshBuilder.add_mesh_part(vis, "PedestalBase", MeshBuilder.create_faceted_box(Vector3(2.10, 0.24, 1.40)), mat_dark, Vector3(0.0, 0.12, 0.0))
-	MeshBuilder.add_mesh_part(vis, "LowerCounter", MeshBuilder.create_faceted_box(Vector3(1.96, 0.86, 1.32)), mat_chassis, Vector3(0.0, 0.65, 0.0))
-	MeshBuilder.add_mesh_part(vis, "SidePillarL", MeshBuilder.create_faceted_box(Vector3(0.40, 1.35, 1.26)), mat_steel, Vector3(-0.78, 1.72, 0.0))
-	MeshBuilder.add_mesh_part(vis, "SidePillarR", MeshBuilder.create_faceted_box(Vector3(0.40, 1.35, 1.26)), mat_steel, Vector3(0.78, 1.72, 0.0))
-	MeshBuilder.add_mesh_part(vis, "ForgeBackWall", MeshBuilder.create_faceted_box(Vector3(1.22, 0.95, 0.30)), mat_dark, Vector3(0.0, 1.48, -0.35))
-	MeshBuilder.add_mesh_part(vis, "ForgeGlowingCore", MeshBuilder.create_faceted_box(Vector3(1.04, 0.62, 0.08)), mat_violet_glow, Vector3(0.0, 1.40, -0.18), Vector3.ZERO, false)
+	# Heavy industrial pedestal & lower chassis with riveted corner rails
+	MeshBuilder.add_mesh_part(vis, "PedestalBase", _pap_box(Vector3(2.12, 0.22, 1.42)), mat_dark, Vector3(0.0, 0.11, 0.0))
+	MeshBuilder.add_mesh_part(vis, "LowerCounter", _pap_box(Vector3(1.96, 0.86, 1.32)), mat_chassis, Vector3(0.0, 0.65, 0.0))
+	MeshBuilder.add_mesh_part(vis, "LowerFrontPlate", _pap_box(Vector3(1.42, 0.62, 0.04)), mat_steel, Vector3(0.0, 0.62, 0.67))
+	for vx in [-0.52, -0.26, 0.0, 0.26, 0.52]:
+		MeshBuilder.add_mesh_part(vis, "FrontVent", _pap_box(Vector3(0.14, 0.42, 0.03)), mat_dark, Vector3(vx, 0.58, 0.69), Vector3.ZERO, false)
 
-	# Feed tray lip
-	MeshBuilder.add_mesh_part(vis, "FeedTray", MeshBuilder.create_faceted_box(Vector3(1.28, 0.10, 0.56)), mat_brass, Vector3(0.0, 1.06, 0.54))
+	# Armored side pillars & recessed forge chamber
+	MeshBuilder.add_mesh_part(vis, "SidePillarL", _pap_box(Vector3(0.40, 1.35, 1.26)), mat_steel, Vector3(-0.78, 1.72, 0.0))
+	MeshBuilder.add_mesh_part(vis, "SidePillarR", _pap_box(Vector3(0.40, 1.35, 1.26)), mat_steel, Vector3(0.78, 1.72, 0.0))
+	MeshBuilder.add_mesh_part(vis, "ForgeBackWall", _pap_box(Vector3(1.22, 0.95, 0.30)), mat_dark, Vector3(0.0, 1.48, -0.35))
+	MeshBuilder.add_mesh_part(vis, "ForgeGlowingCore", _pap_box(Vector3(1.04, 0.62, 0.08)), mat_violet_glow, Vector3(0.0, 1.40, -0.18), Vector3.ZERO, false)
 
-	# Upper marquee crown & glowing neon rails
-	MeshBuilder.add_mesh_part(vis, "MarqueeBox", MeshBuilder.create_faceted_box(Vector3(2.14, 0.54, 1.32)), mat_chassis, Vector3(0.0, 2.54, 0.0))
-	MeshBuilder.add_mesh_part(vis, "MarqueeGoldTrim", MeshBuilder.create_faceted_box(Vector3(2.22, 0.10, 1.38)), mat_gold_glow, Vector3(0.0, 2.26, 0.0), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(vis, "MarqueeTopCrown", MeshBuilder.create_faceted_box(Vector3(1.60, 0.24, 0.90)), mat_brass, Vector3(0.0, 2.92, 0.0))
-	MeshBuilder.add_mesh_part(vis, "NeonTubeL", MeshBuilder.create_faceted_cylinder(0.04, 0.04, 1.95, 6), mat_violet_glow, Vector3(-0.98, 1.32, 0.62), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(vis, "NeonTubeR", MeshBuilder.create_faceted_cylinder(0.04, 0.04, 1.95, 6), mat_violet_glow, Vector3(0.98, 1.32, 0.62), Vector3.ZERO, false)
+	# Beveled feed tray & brass guide rails
+	MeshBuilder.add_mesh_part(vis, "FeedTray", _pap_box(Vector3(1.28, 0.10, 0.56)), mat_brass, Vector3(0.0, 1.06, 0.54))
+	MeshBuilder.add_mesh_part(vis, "FeedRailL", _pap_box(Vector3(0.06, 0.08, 0.54)), mat_steel, Vector3(-0.58, 1.14, 0.54))
+	MeshBuilder.add_mesh_part(vis, "FeedRailR", _pap_box(Vector3(0.06, 0.08, 0.54)), mat_steel, Vector3(0.58, 1.14, 0.54))
+
+	# Copper/brass induction coils framing the forge throat
+	var coil_ring := CylinderMesh.new()
+	coil_ring.top_radius = 0.065
+	coil_ring.bottom_radius = 0.065
+	coil_ring.height = 0.24
+	coil_ring.radial_segments = 12
+	for cx in [-0.52, 0.52]:
+		for cy in [1.26, 1.40, 1.54]:
+			MeshBuilder.add_mesh_part(vis, "InductionCoil", coil_ring, mat_brass, Vector3(cx, cy, 0.22), Vector3(90.0, 0.0, 0.0))
+
+	# Glowing vacuum tubes on front-outer pillars & upper deck
+	var tube_glass := CylinderMesh.new()
+	tube_glass.top_radius = 0.052
+	tube_glass.bottom_radius = 0.052
+	tube_glass.height = 0.34
+	tube_glass.radial_segments = 12
+	var tube_core := CylinderMesh.new()
+	tube_core.top_radius = 0.022
+	tube_core.bottom_radius = 0.022
+	tube_core.height = 0.28
+	tube_core.radial_segments = 8
+	var tube_cap := CylinderMesh.new()
+	tube_cap.top_radius = 0.058
+	tube_cap.bottom_radius = 0.058
+	tube_cap.height = 0.045
+	tube_cap.radial_segments = 12
+
+	for tx in [-0.78, 0.78]:
+		MeshBuilder.add_mesh_part(vis, "VacBase", tube_cap, mat_brass, Vector3(tx, 1.12, 0.66))
+		MeshBuilder.add_mesh_part(vis, "VacTop", tube_cap, mat_brass, Vector3(tx, 1.48, 0.66))
+		MeshBuilder.add_mesh_part(vis, "VacCore", tube_core, mat_cyan_glow, Vector3(tx, 1.30, 0.66), Vector3.ZERO, false)
+		MeshBuilder.add_mesh_part(vis, "VacGlass", tube_glass, mat_tube_glass, Vector3(tx, 1.30, 0.66), Vector3.ZERO, false)
+
+	# Steam pipes & pressure gauges along sides
+	var pipe_v := CylinderMesh.new()
+	pipe_v.top_radius = 0.042
+	pipe_v.bottom_radius = 0.042
+	pipe_v.height = 1.65
+	pipe_v.radial_segments = 10
+	var gauge_body := CylinderMesh.new()
+	gauge_body.top_radius = 0.11
+	gauge_body.bottom_radius = 0.11
+	gauge_body.height = 0.06
+	gauge_body.radial_segments = 14
+	var gauge_face := CylinderMesh.new()
+	gauge_face.top_radius = 0.088
+	gauge_face.bottom_radius = 0.088
+	gauge_face.height = 0.02
+	gauge_face.radial_segments = 14
+
+	for px in [-0.94, 0.94]:
+		MeshBuilder.add_mesh_part(vis, "SidePipe", pipe_v, mat_steel, Vector3(px, 1.30, -0.45))
+		MeshBuilder.add_mesh_part(vis, "PipeFlange", tube_cap, mat_brass, Vector3(px, 1.85, -0.45))
+		MeshBuilder.add_mesh_part(vis, "GaugeBody", gauge_body, mat_brass, Vector3(px * 0.83, 1.88, 0.64), Vector3(90.0, 0.0, 0.0))
+		MeshBuilder.add_mesh_part(vis, "GaugeFace", gauge_face, mat_marquee_glow, Vector3(px * 0.83, 1.88, 0.672), Vector3(90.0, 0.0, 0.0), false)
+
+	# Upper illuminated marquee crown & twin neon rails
+	MeshBuilder.add_mesh_part(vis, "MarqueeBox", _pap_box(Vector3(2.14, 0.54, 1.32)), mat_chassis, Vector3(0.0, 2.54, 0.0))
+	MeshBuilder.add_mesh_part(vis, "MarqueeBezel", _pap_box(Vector3(1.88, 0.36, 0.06)), mat_steel, Vector3(0.0, 2.56, 0.66))
+	MeshBuilder.add_mesh_part(vis, "MarqueeBacklit", _pap_box(Vector3(1.76, 0.28, 0.03)), mat_marquee_glow, Vector3(0.0, 2.56, 0.68), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(vis, "MarqueeGoldTrim", _pap_box(Vector3(2.22, 0.09, 1.38)), mat_brass, Vector3(0.0, 2.26, 0.0))
+	MeshBuilder.add_mesh_part(vis, "MarqueeTopCrown", _pap_box(Vector3(1.60, 0.24, 0.90)), mat_brass, Vector3(0.0, 2.92, 0.0))
+
+	var neon_tube := CylinderMesh.new()
+	neon_tube.top_radius = 0.036
+	neon_tube.bottom_radius = 0.036
+	neon_tube.height = 1.95
+	neon_tube.radial_segments = 10
+	MeshBuilder.add_mesh_part(vis, "NeonTubeL", neon_tube, mat_violet_glow, Vector3(-0.98, 1.32, 0.62), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(vis, "NeonTubeR", neon_tube, mat_violet_glow, Vector3(0.98, 1.32, 0.62), Vector3.ZERO, false)
 
 	# Twin mechanical rollers inside the weapon intake chute
+	var roller_cyl := CylinderMesh.new()
+	roller_cyl.top_radius = 0.11
+	roller_cyl.bottom_radius = 0.11
+	roller_cyl.height = 1.12
+	roller_cyl.radial_segments = 14
+
 	_roller_top = Node3D.new()
 	_roller_top.name = "TopRoller"
 	_roller_top.position = Vector3(0.0, 1.62, 0.36)
 	vis.add_child(_roller_top)
-	MeshBuilder.add_mesh_part(_roller_top, "RollerCyl", MeshBuilder.create_faceted_cylinder(0.11, 0.11, 1.12, 8), mat_steel, Vector3.ZERO, Vector3(0.0, 0.0, 90.0))
-	MeshBuilder.add_mesh_part(_roller_top, "RollerRib", MeshBuilder.create_faceted_box(Vector3(1.08, 0.26, 0.04)), mat_brass, Vector3.ZERO)
+	MeshBuilder.add_mesh_part(_roller_top, "RollerCyl", roller_cyl, mat_steel, Vector3.ZERO, Vector3(0.0, 0.0, 90.0))
+	MeshBuilder.add_mesh_part(_roller_top, "RollerRib", _pap_box(Vector3(1.08, 0.26, 0.04)), mat_brass, Vector3.ZERO)
 
 	_roller_bottom = Node3D.new()
 	_roller_bottom.name = "BottomRoller"
 	_roller_bottom.position = Vector3(0.0, 1.18, 0.36)
 	vis.add_child(_roller_bottom)
-	MeshBuilder.add_mesh_part(_roller_bottom, "RollerCyl", MeshBuilder.create_faceted_cylinder(0.11, 0.11, 1.12, 8), mat_steel, Vector3.ZERO, Vector3(0.0, 0.0, 90.0))
-	MeshBuilder.add_mesh_part(_roller_bottom, "RollerRib", MeshBuilder.create_faceted_box(Vector3(1.08, 0.26, 0.04)), mat_brass, Vector3.ZERO)
+	MeshBuilder.add_mesh_part(_roller_bottom, "RollerCyl", roller_cyl, mat_steel, Vector3.ZERO, Vector3(0.0, 0.0, 90.0))
+	MeshBuilder.add_mesh_part(_roller_bottom, "RollerRib", _pap_box(Vector3(1.08, 0.26, 0.04)), mat_brass, Vector3.ZERO)
 
 	# Side brass gears that accelerate during the 3-second forge phase
+	var gear_hub := CylinderMesh.new()
+	gear_hub.top_radius = 0.28
+	gear_hub.bottom_radius = 0.28
+	gear_hub.height = 0.10
+	gear_hub.radial_segments = 14
+
 	_gear_left = Node3D.new()
 	_gear_left.name = "GearLeft"
 	_gear_left.position = Vector3(-1.04, 1.50, 0.0)
 	vis.add_child(_gear_left)
-	MeshBuilder.add_mesh_part(_gear_left, "GearHub", MeshBuilder.create_faceted_cylinder(0.28, 0.28, 0.10, 8), mat_brass, Vector3.ZERO, Vector3(0.0, 0.0, 90.0))
-	MeshBuilder.add_mesh_part(_gear_left, "GearSpokeA", MeshBuilder.create_faceted_box(Vector3(0.12, 0.66, 0.09)), mat_dark, Vector3.ZERO)
-	MeshBuilder.add_mesh_part(_gear_left, "GearSpokeB", MeshBuilder.create_faceted_box(Vector3(0.12, 0.09, 0.66)), mat_dark, Vector3.ZERO)
+	MeshBuilder.add_mesh_part(_gear_left, "GearHub", gear_hub, mat_brass, Vector3.ZERO, Vector3(0.0, 0.0, 90.0))
+	MeshBuilder.add_mesh_part(_gear_left, "GearSpokeA", _pap_box(Vector3(0.12, 0.66, 0.09)), mat_dark, Vector3.ZERO)
+	MeshBuilder.add_mesh_part(_gear_left, "GearSpokeB", _pap_box(Vector3(0.12, 0.09, 0.66)), mat_dark, Vector3.ZERO)
 
 	_gear_right = Node3D.new()
 	_gear_right.name = "GearRight"
 	_gear_right.position = Vector3(1.04, 1.50, 0.0)
 	vis.add_child(_gear_right)
-	MeshBuilder.add_mesh_part(_gear_right, "GearHub", MeshBuilder.create_faceted_cylinder(0.28, 0.28, 0.10, 8), mat_brass, Vector3.ZERO, Vector3(0.0, 0.0, 90.0))
-	MeshBuilder.add_mesh_part(_gear_right, "GearSpokeA", MeshBuilder.create_faceted_box(Vector3(0.12, 0.66, 0.09)), mat_dark, Vector3.ZERO)
-	MeshBuilder.add_mesh_part(_gear_right, "GearSpokeB", MeshBuilder.create_faceted_box(Vector3(0.12, 0.09, 0.66)), mat_dark, Vector3.ZERO)
+	MeshBuilder.add_mesh_part(_gear_right, "GearHub", gear_hub, mat_brass, Vector3.ZERO, Vector3(0.0, 0.0, 90.0))
+	MeshBuilder.add_mesh_part(_gear_right, "GearSpokeA", _pap_box(Vector3(0.12, 0.66, 0.09)), mat_dark, Vector3.ZERO)
+	MeshBuilder.add_mesh_part(_gear_right, "GearSpokeB", _pap_box(Vector3(0.12, 0.09, 0.66)), mat_dark, Vector3.ZERO)
 
 	# Weapon slot carrier & spark container
 	_weapon_slot_pivot = Node3D.new()
@@ -624,18 +733,32 @@ func _build_kiosk_mesh() -> void:
 	_slot_light.light_energy = 2.4
 	_slot_light.omni_range = 14.0
 	_slot_light.omni_attenuation = 1.3
+	_slot_light.light_volumetric_fog_energy = 1.5
 	_slot_light.shadow_enabled = false
 	add_child(_slot_light)
+
+	# Dedicated warm/amber marquee practical light with subtle flicker
+	var marquee_light := OmniLight3D.new()
+	marquee_light.name = "MarqueePracticalLight"
+	marquee_light.position = Vector3(0.0, 2.58, 1.05)
+	marquee_light.light_color = Color(1.0, 0.72, 0.28)
+	marquee_light.light_energy = 1.6
+	marquee_light.omni_range = 6.0
+	marquee_light.omni_attenuation = 1.5
+	marquee_light.light_volumetric_fog_energy = 1.2
+	marquee_light.shadow_enabled = false
+	add_child(marquee_light)
+	FlickerLight.attach(marquee_light, FlickerLight.Mode.WARM, 0.4, mat_marquee_glow)
 
 	# Marquee Title & Status Label3Ds
 	_marquee_label = Label3D.new()
 	_marquee_label.name = "MarqueeLabel"
-	_marquee_label.position = Vector3(0.0, 2.56, 0.70)
+	_marquee_label.position = Vector3(0.0, 2.56, 0.71)
 	_marquee_label.text = "PACK-A-PUNCH"
 	_marquee_label.pixel_size = 0.0064
 	_marquee_label.font_size = 44
 	_marquee_label.outline_size = 11
-	_marquee_label.modulate = Color(1.0, 0.86, 0.34)
+	_marquee_label.modulate = Color(1.0, 0.94, 0.74)
 	_marquee_label.outline_modulate = Color(0.14, 0.03, 0.16)
 	add_child(_marquee_label)
 
@@ -648,3 +771,9 @@ func _build_kiosk_mesh() -> void:
 	_status_label.outline_size = 10
 	_status_label.outline_modulate = Color(0.04, 0.04, 0.08)
 	add_child(_status_label)
+
+
+static func _pap_box(sz: Vector3) -> BoxMesh:
+	var b := BoxMesh.new()
+	b.size = sz
+	return b

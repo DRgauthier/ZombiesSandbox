@@ -57,8 +57,8 @@ const MELEE_ANIM_DURATION: float = 0.30
 const MELEE_REACH: float = 2.55
 const MELEE_DAMAGE: float = 90.0
 
-const WEAPON_BASE_POS := Vector3(0.20, -0.185, -0.39)
-const WEAPON_ADS_POS := Vector3(0.055, -0.142, -0.33)
+const WEAPON_BASE_POS := Vector3(0.165, -0.158, -0.34)
+const WEAPON_ADS_POS := Vector3(0.0, -0.142, -0.32)
 
 # Multiplayer identity & synchronized state (~25 Hz via MultiplayerSynchronizer)
 var peer_id: int = 1
@@ -98,6 +98,9 @@ var _head: Node3D
 var _camera: Camera3D
 var _audio_listener: AudioListener3D
 var _weapon_pivot: Node3D
+var _viewmodel_hands: Node3D
+var _left_arm_pistol: Node3D
+var _left_arm_rifle: Node3D
 var _knife_pivot: Node3D
 var _synchronizer: MultiplayerSynchronizer
 
@@ -146,6 +149,7 @@ var _is_ads: bool = false
 var _ads_blend: float = 0.0
 var _was_on_floor: bool = true
 var _bob_phase: float = 0.0
+var _breath_time: float = 0.0
 var _land_dip: float = 0.0
 var _sway_offset: Vector2 = Vector2.ZERO
 var _crosshair_kick: float = 0.0
@@ -1057,6 +1061,12 @@ func _activate_slot(slot_idx: int) -> void:
 		w.set_process(is_active)
 
 	_current_weapon = _weapons[_active_slot]
+	if _current_weapon != null:
+		var use_rifle_pose: bool = _current_weapon.is_two_handed_rifle
+		if _left_arm_pistol != null:
+			_left_arm_pistol.visible = not use_rifle_pose
+		if _left_arm_rifle != null:
+			_left_arm_rifle.visible = use_rifle_pose
 	sync_weapon_id = _current_weapon.weapon_id if _current_weapon != null else &""
 	weapon_equipped.emit(_current_weapon)
 	_emit_inventory_changed()
@@ -1115,6 +1125,9 @@ func _build_player_nodes() -> void:
 		_weapon_pivot.position = WEAPON_BASE_POS
 		_camera.add_child(_weapon_pivot)
 
+	if _viewmodel_hands == null and not GrimeMaterials.is_headless():
+		_build_viewmodel_hands()
+
 	_knife_pivot = _camera.get_node_or_null("CombatKnifePivot") as Node3D
 	if _knife_pivot == null:
 		_knife_pivot = Node3D.new()
@@ -1123,11 +1136,16 @@ func _build_player_nodes() -> void:
 		_knife_pivot.visible = false
 		_camera.add_child(_knife_pivot)
 
-		var mat_blade := MeshBuilder.create_flat_material(Color(0.72, 0.76, 0.82), 0.25, 0.85)
-		var mat_hilt := MeshBuilder.create_flat_material(Color(0.14, 0.14, 0.16), 0.88, 0.12)
-		MeshBuilder.add_mesh_part(_knife_pivot, "KnifeHandle", MeshBuilder.create_faceted_box(Vector3(0.028, 0.11, 0.036)), mat_hilt, Vector3(0.0, -0.05, 0.0), Vector3.ZERO, false)
-		MeshBuilder.add_mesh_part(_knife_pivot, "KnifeGuard", MeshBuilder.create_faceted_box(Vector3(0.055, 0.014, 0.052)), mat_hilt, Vector3(0.0, 0.01, 0.0), Vector3.ZERO, false)
-		MeshBuilder.add_mesh_part(_knife_pivot, "KnifeBlade", MeshBuilder.create_faceted_box(Vector3(0.010, 0.175, 0.036)), mat_blade, Vector3(0.0, 0.105, -0.006), Vector3.ZERO, false)
+		var mat_blade := GrimeMaterials.gunmetal(Color(0.32, 0.34, 0.38), 0.20, 0.25, 0.94)
+		var mat_hilt := GrimeMaterials.gunmetal(Color(0.06, 0.065, 0.07), 0.42, 0.25, 0.85)
+		var mat_wrap := GrimeMaterials.leather(Color(0.14, 0.11, 0.08), 0.45)
+		MeshBuilder.add_mesh_part(_knife_pivot, "KnifeHandle", WeaponBase.create_beveled_box(Vector3(0.026, 0.11, 0.034), 0.004), mat_wrap, Vector3(0.0, -0.05, 0.0), Vector3.ZERO, false)
+		MeshBuilder.add_mesh_part(_knife_pivot, "KnifePommel", WeaponBase.create_beveled_box(Vector3(0.030, 0.016, 0.038), 0.003), mat_hilt, Vector3(0.0, -0.108, 0.0), Vector3.ZERO, false)
+		MeshBuilder.add_mesh_part(_knife_pivot, "KnifeGuard", WeaponBase.create_beveled_box(Vector3(0.058, 0.012, 0.050), 0.003), mat_hilt, Vector3(0.0, 0.01, 0.0), Vector3.ZERO, false)
+		MeshBuilder.add_mesh_part(_knife_pivot, "KnifeBlade", WeaponBase.create_beveled_box(Vector3(0.008, 0.175, 0.034), 0.003), mat_blade, Vector3(0.0, 0.105, -0.006), Vector3.ZERO, false)
+		if not GrimeMaterials.is_headless():
+			var knife_hand := _create_gloved_right_hand("KnifeHand", Vector3(0.012, -0.052, 0.012), Vector3.ZERO)
+			_knife_pivot.add_child(knife_hand)
 
 
 func _build_third_person_rig() -> void:
@@ -1406,9 +1424,15 @@ func _update_camera_and_viewmodel(delta: float) -> void:
 	else:
 		_bob_phase = lerpf(_bob_phase, 0.0, minf(delta * 6.0, 1.0))
 
+	_breath_time += delta
+	var breath_scale: float = lerpf(1.0, 0.22, _ads_blend)
+	var breath_x: float = sin(_breath_time * 1.35) * 0.0022 * breath_scale
+	var breath_y: float = sin(_breath_time * 2.70) * 0.0014 * breath_scale
+
 	var bob_scale: float = lerpf(1.0, 0.25, _ads_blend)
 	var bob_x: float = cos(_bob_phase) * 0.011 * move_ratio * bob_scale
 	var bob_y: float = absf(sin(_bob_phase)) * -0.013 * move_ratio * bob_scale
+	var bob_roll: float = sin(_bob_phase) * 0.018 * move_ratio * bob_scale
 
 	_sway_offset = _sway_offset.lerp(Vector2.ZERO, minf(delta * 11.0, 1.0))
 	_land_dip = lerpf(_land_dip, 0.0, minf(delta * 12.0, 1.0))
@@ -1429,10 +1453,10 @@ func _update_camera_and_viewmodel(delta: float) -> void:
 
 	var melee_dip: Vector3 = Vector3(0.0, -0.22, 0.08) if _melee_anim_timer > 0.0 else Vector3.ZERO
 	var base_weapon_pos: Vector3 = WEAPON_BASE_POS.lerp(WEAPON_ADS_POS, _ads_blend)
-	var target_pos: Vector3 = base_weapon_pos + Vector3(bob_x + _sway_offset.x, bob_y + _sway_offset.y + _land_dip, recoil_z) + sprint_offset + reload_pos + melee_dip
+	var target_pos: Vector3 = base_weapon_pos + Vector3(bob_x + breath_x + _sway_offset.x, bob_y + breath_y + _sway_offset.y + _land_dip, recoil_z) + sprint_offset + reload_pos + melee_dip
 	_weapon_pivot.position = _weapon_pivot.position.lerp(target_pos, minf(delta * 20.0, 1.0))
 
-	var target_rot := Vector3(recoil_pitch, 0.0, -_sway_offset.x * 2.4) + sprint_rot + reload_rot
+	var target_rot := Vector3(recoil_pitch, 0.0, -_sway_offset.x * 2.4 + bob_roll) + sprint_rot + reload_rot
 	_weapon_pivot.rotation = _weapon_pivot.rotation.lerp(target_rot, minf(delta * 18.0, 1.0))
 
 
@@ -1506,3 +1530,211 @@ func _spawn_remote_tracer(start_pos: Vector3, end_pos: Vector3, color: Color, th
 	var tween: Tween = tracer.create_tween()
 	tween.tween_property(mat, "albedo_color:a", 0.0, 0.08)
 	tween.tween_callback(tracer.queue_free)
+
+
+func _build_viewmodel_hands() -> void:
+	_viewmodel_hands = Node3D.new()
+	_viewmodel_hands.name = "ViewmodelHands"
+	_weapon_pivot.add_child(_viewmodel_hands)
+
+	# Right trigger/grip hand + forearm + rolled cuff
+	var right_hand := _create_gloved_right_hand("RightArmHand", Vector3.ZERO, Vector3.ZERO)
+	_viewmodel_hands.add_child(right_hand)
+
+	# Left support hand/arm: two poses (pistol Weaver cup vs rifle forend grip)
+	_left_arm_pistol = _create_left_support_arm("LeftArmPistol", false)
+	_viewmodel_hands.add_child(_left_arm_pistol)
+
+	_left_arm_rifle = _create_left_support_arm("LeftArmRifle", true)
+	_left_arm_rifle.visible = false
+	_viewmodel_hands.add_child(_left_arm_rifle)
+
+
+func _vm_hand_materials() -> Dictionary:
+	var mat_skin: Material = GrimeMaterials.shared("vm_skin_v2", func() -> Material:
+		return GrimeMaterials.corpse_skin(Color(0.68, 0.56, 0.48), 0.06, 3.1)
+	)
+	var mat_glove: Material = GrimeMaterials.shared("vm_glove_v2", func() -> Material:
+		return GrimeMaterials.leather(Color(0.20, 0.17, 0.14), 0.35)
+	)
+	var mat_knuckle: Material = GrimeMaterials.shared("vm_knuckle_v2", func() -> Material:
+		return GrimeMaterials.leather(Color(0.28, 0.24, 0.20), 0.28)
+	)
+	var mat_sleeve: Material = GrimeMaterials.shared("vm_sleeve_v2", func() -> Material:
+		return GrimeMaterials.ragged_cloth(Color(0.32, 0.34, 0.28), 0.45, 0.0, -10.0, 10.0, 2.5, 0.08)
+	)
+	return {
+		"skin": mat_skin,
+		"glove": mat_glove,
+		"knuckle": mat_knuckle,
+		"sleeve": mat_sleeve,
+	}
+
+
+func _add_smooth_part(parent: Node3D, part_name: String, mesh: Mesh, mat: Material, pos: Vector3, rot_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	return MeshBuilder.add_mesh_part(parent, part_name, mesh, mat, pos, rot_deg, false)
+
+
+func _add_segment_between(parent: Node3D, part_name: String, p_from: Vector3, p_to: Vector3, r_from: float, r_to: float, mat: Material, segs: int = 12) -> void:
+	var delta_v: Vector3 = p_to - p_from
+	var length: float = delta_v.length()
+	if length < 0.001:
+		return
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = r_to
+	cyl.bottom_radius = r_from
+	cyl.height = length
+	cyl.radial_segments = segs
+	cyl.rings = 1
+
+	var holder := Node3D.new()
+	holder.name = part_name
+	holder.position = (p_from + p_to) * 0.5
+	parent.add_child(holder)
+
+	var dir: Vector3 = delta_v / length
+	var up_ref: Vector3 = Vector3.FORWARD if absf(dir.dot(Vector3.UP)) > 0.96 else Vector3.UP
+	holder.look_at_from_position(holder.position, p_to, up_ref)
+	# CylinderMesh is Y-aligned; rotate -90 deg on X so +Y points along -Z (look_at direction)
+	_add_smooth_part(holder, part_name + "Mesh", cyl, mat, Vector3.ZERO, Vector3(-90.0, 0.0, 0.0))
+
+
+func _create_gloved_right_hand(node_name: String, offset: Vector3, rot_deg: Vector3) -> Node3D:
+	var root := Node3D.new()
+	root.name = node_name
+	root.position = offset
+	root.rotation_degrees = rot_deg
+
+	var mats: Dictionary = _vm_hand_materials()
+	var mat_skin: Material = mats["skin"]
+	var mat_glove: Material = mats["glove"]
+	var mat_knuckle: Material = mats["knuckle"]
+	var mat_sleeve: Material = mats["sleeve"]
+
+	# Palm & back-of-hand pad (wrapped around right side of pistol grip)
+	_add_smooth_part(root, "RPalm", WeaponBase.create_beveled_box(Vector3(0.026, 0.072, 0.052), 0.006), mat_glove, Vector3(0.021, -0.052, 0.054), Vector3(-15.0, -8.0, -6.0))
+	_add_smooth_part(root, "RBackPad", WeaponBase.create_beveled_box(Vector3(0.014, 0.056, 0.044), 0.004), mat_knuckle, Vector3(0.032, -0.048, 0.056), Vector3(-15.0, -8.0, -6.0))
+
+	# Knuckle ridge across metacarpals
+	var knuck_mesh := SphereMesh.new()
+	knuck_mesh.radius = 0.0085
+	knuck_mesh.height = 0.017
+	knuck_mesh.radial_segments = 10
+	knuck_mesh.rings = 5
+	for k_i in range(4):
+		var ky: float = -0.028 - float(k_i) * 0.017
+		var kz: float = 0.026 + float(k_i) * 0.0035
+		_add_smooth_part(root, "RKnuckle_%d" % k_i, knuck_mesh, mat_knuckle, Vector3(0.024, ky, kz))
+
+	# Trigger finger (index) reaching forward along frame toward trigger
+	var f_rad: float = 0.0072
+	_add_segment_between(root, "RIndexProx", Vector3(0.024, -0.025, 0.028), Vector3(0.022, -0.022, 0.006), f_rad, f_rad * 0.92, mat_glove, 8)
+	_add_segment_between(root, "RIndexMid", Vector3(0.022, -0.022, 0.006), Vector3(0.009, -0.022, 0.002), f_rad * 0.90, f_rad * 0.80, mat_skin, 8)
+
+	# 3 curled grip fingers (middle, ring, pinky) wrapping around front of grip
+	for f_i in range(3):
+		var fy: float = -0.044 - float(f_i) * 0.017
+		var fz: float = 0.028 + float(f_i) * 0.004
+		var p0 := Vector3(0.023, fy, fz)
+		var p1 := Vector3(0.002, fy - 0.002, fz - 0.014)
+		var p2 := Vector3(-0.019, fy - 0.004, fz - 0.002)
+		_add_segment_between(root, "RFingerProx_%d" % f_i, p0, p1, f_rad, f_rad * 0.92, mat_glove, 8)
+		_add_segment_between(root, "RFingerTip_%d" % f_i, p1, p2, f_rad * 0.90, f_rad * 0.78, mat_skin, 8)
+
+	# Thumb wrapped around left side of grip (kept below slide/sights!)
+	_add_segment_between(root, "RThumbBase", Vector3(0.012, -0.028, 0.068), Vector3(-0.018, -0.018, 0.056), 0.010, 0.0085, mat_glove, 8)
+	_add_segment_between(root, "RThumbTip", Vector3(-0.018, -0.018, 0.056), Vector3(-0.022, -0.010, 0.036), 0.0085, 0.0072, mat_skin, 8)
+
+	# Wrist joint, tapered weathered forearm, and rolled-up tactical sleeve cuff
+	var wrist_pos := Vector3(0.032, -0.068, 0.102)
+	var cuff_pos := Vector3(0.072, -0.095, 0.195)
+	var elbow_pos := Vector3(0.125, -0.130, 0.315)
+
+	var wrist_sphere := SphereMesh.new()
+	wrist_sphere.radius = 0.026
+	wrist_sphere.height = 0.052
+	wrist_sphere.radial_segments = 10
+	wrist_sphere.rings = 5
+	_add_smooth_part(root, "RWrist", wrist_sphere, mat_skin, wrist_pos)
+	_add_segment_between(root, "RForearm", wrist_pos, cuff_pos, 0.028, 0.038, mat_skin, 12)
+	_add_segment_between(root, "RCuffRoll", cuff_pos + Vector3(-0.004, 0.004, -0.012), cuff_pos + Vector3(0.004, -0.004, 0.014), 0.045, 0.045, mat_sleeve, 12)
+	_add_segment_between(root, "RSleeve", cuff_pos, elbow_pos, 0.042, 0.050, mat_sleeve, 12)
+
+	return root
+
+
+func _create_left_support_arm(node_name: String, rifle_pose: bool) -> Node3D:
+	var root := Node3D.new()
+	root.name = node_name
+
+	var mats: Dictionary = _vm_hand_materials()
+	var mat_skin: Material = mats["skin"]
+	var mat_glove: Material = mats["glove"]
+	var mat_knuckle: Material = mats["knuckle"]
+	var mat_sleeve: Material = mats["sleeve"]
+
+	var knuck_mesh := SphereMesh.new()
+	knuck_mesh.radius = 0.0082
+	knuck_mesh.height = 0.0164
+	knuck_mesh.radial_segments = 10
+	knuck_mesh.rings = 5
+
+	var wrist_sphere := SphereMesh.new()
+	wrist_sphere.radius = 0.025
+	wrist_sphere.height = 0.050
+	wrist_sphere.radial_segments = 10
+	wrist_sphere.rings = 5
+
+	if not rifle_pose:
+		# Two-handed pistol Weaver/support grip cupping right hand
+		_add_smooth_part(root, "LPalm", WeaponBase.create_beveled_box(Vector3(0.024, 0.068, 0.052), 0.006), mat_glove, Vector3(-0.026, -0.060, 0.036), Vector3(-12.0, 12.0, 10.0))
+		_add_smooth_part(root, "LBackPad", WeaponBase.create_beveled_box(Vector3(0.012, 0.052, 0.042), 0.004), mat_knuckle, Vector3(-0.036, -0.056, 0.038), Vector3(-12.0, 12.0, 10.0))
+
+		for k_i in range(4):
+			var ky: float = -0.040 - float(k_i) * 0.016
+			var kz: float = 0.012 + float(k_i) * 0.003
+			_add_smooth_part(root, "LKnuckle_%d" % k_i, knuck_mesh, mat_knuckle, Vector3(-0.022, ky, kz))
+			var p0 := Vector3(-0.022, ky, kz)
+			var p1 := Vector3(0.002, ky - 0.002, kz - 0.012)
+			var p2 := Vector3(0.020, ky - 0.003, kz + 0.002)
+			_add_segment_between(root, "LFingerProx_%d" % k_i, p0, p1, 0.0070, 0.0065, mat_glove, 8)
+			_add_segment_between(root, "LFingerTip_%d" % k_i, p1, p2, 0.0065, 0.0056, mat_skin, 8)
+
+		# Left thumb forward along dust cover (kept below slide top)
+		_add_segment_between(root, "LThumbBase", Vector3(-0.026, -0.020, 0.034), Vector3(-0.025, -0.004, 0.008), 0.0095, 0.0082, mat_glove, 8)
+		_add_segment_between(root, "LThumbTip", Vector3(-0.025, -0.004, 0.008), Vector3(-0.024, 0.004, -0.020), 0.0082, 0.0070, mat_skin, 8)
+
+		var wrist_pos := Vector3(-0.058, -0.078, 0.095)
+		var cuff_pos := Vector3(-0.135, -0.105, 0.195)
+		var elbow_pos := Vector3(-0.235, -0.140, 0.315)
+		_add_smooth_part(root, "LWrist", wrist_sphere, mat_skin, wrist_pos)
+		_add_segment_between(root, "LForearm", wrist_pos, cuff_pos, 0.027, 0.037, mat_skin, 12)
+		_add_segment_between(root, "LCuffRoll", cuff_pos + Vector3(0.005, 0.004, -0.010), cuff_pos + Vector3(-0.005, -0.004, 0.012), 0.044, 0.044, mat_sleeve, 12)
+		_add_segment_between(root, "LSleeve", cuff_pos, elbow_pos, 0.041, 0.049, mat_sleeve, 12)
+	else:
+		# Rifle / Shotgun / SMG forend support hand
+		var forend_pos := Vector3(-0.006, -0.014, -0.235)
+		_add_smooth_part(root, "LPalm", WeaponBase.create_beveled_box(Vector3(0.048, 0.022, 0.062), 0.006), mat_glove, forend_pos + Vector3(0.0, -0.014, 0.0), Vector3(0.0, 10.0, 14.0))
+		_add_smooth_part(root, "LBackPad", WeaponBase.create_beveled_box(Vector3(0.036, 0.014, 0.052), 0.004), mat_knuckle, forend_pos + Vector3(-0.014, -0.020, 0.0), Vector3(0.0, 10.0, 14.0))
+
+		for k_i in range(4):
+			var kz: float = forend_pos.z - 0.020 + float(k_i) * 0.014
+			_add_smooth_part(root, "LKnuckle_%d" % k_i, knuck_mesh, mat_knuckle, Vector3(0.018, forend_pos.y - 0.008, kz))
+			var p0 := Vector3(0.018, forend_pos.y - 0.008, kz)
+			var p1 := Vector3(0.028, forend_pos.y + 0.012, kz)
+			var p2 := Vector3(0.016, forend_pos.y + 0.026, kz)
+			_add_segment_between(root, "LFingerProx_%d" % k_i, p0, p1, 0.0070, 0.0065, mat_glove, 8)
+			_add_segment_between(root, "LFingerTip_%d" % k_i, p1, p2, 0.0065, 0.0056, mat_skin, 8)
+
+		_add_segment_between(root, "LThumbBase", forend_pos + Vector3(-0.020, -0.008, 0.018), forend_pos + Vector3(-0.026, 0.012, -0.002), 0.0095, 0.0082, mat_glove, 8)
+		_add_segment_between(root, "LThumbTip", forend_pos + Vector3(-0.026, 0.012, -0.002), forend_pos + Vector3(-0.024, 0.020, -0.026), 0.0082, 0.0070, mat_skin, 8)
+
+		var wrist_pos := Vector3(-0.048, -0.048, -0.175)
+		var cuff_pos := Vector3(-0.140, -0.118, -0.015)
+		var elbow_pos := Vector3(-0.245, -0.185, 0.165)
+		_add_smooth_part(root, "LWrist", wrist_sphere, mat_skin, wrist_pos)
+		_add_segment_between(root, "LForearm", wrist_pos, cuff_pos, 0.027, 0.037, mat_skin, 12)
+		_add_segment_between(root, "LCuffRoll", cuff_pos + Vector3(0.006, 0.004, -0.012), cuff_pos + Vector3(-0.006, -0.004, 0.014), 0.044, 0.044, mat_sleeve, 12)
+		_add_segment_between(root, "LSleeve", cuff_pos, elbow_pos, 0.041, 0.049, mat_sleeve, 12)
+
+	return root

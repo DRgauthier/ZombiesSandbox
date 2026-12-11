@@ -37,6 +37,8 @@ var pellet_spread_rad: float = 0.0
 var splash_radius: float = 0.0
 var chain_targets: int = 0
 var is_wonder_weapon: bool = false
+var is_two_handed_rifle: bool = false
+var ejects_shells: bool = true
 var tracer_color: Color = Color(1.0, 0.88, 0.55)
 var pack_a_punch_tier: int = 0
 var elemental_mod: StringName = &""
@@ -72,6 +74,7 @@ var last_hit_armor: bool = false
 var _muzzle_point: Marker3D
 var _muzzle_flash_mesh: Node3D
 var _muzzle_light: OmniLight3D
+var _ejection_point: Marker3D
 
 
 func _ready() -> void:
@@ -339,6 +342,8 @@ func try_fire(camera: Camera3D, move_factor: float, spread_multiplier: float = 1
 	_play_fire_sfx()
 	if pack_a_punch_tier > 0:
 		AudioManager.play_pap_layer()
+	if ejects_shells and not GrimeMaterials.is_headless():
+		_spawn_ejected_shell()
 	_on_weapon_fired()
 
 	# Raycast hit detection + tracer (+ shotgun pellets / Wonder Weapon splash & chain / Elemental AAT)
@@ -743,6 +748,152 @@ func _spawn_impact_burst(world_pos: Vector3, color: Color, radius: float) -> voi
 	tween.chain().tween_callback(spark.queue_free)
 
 
+func _spawn_ejected_shell() -> void:
+	var tree: SceneTree = get_tree()
+	if tree == null or tree.current_scene == null:
+		return
+	var scene_root: Node = tree.current_scene
+
+	var shell := _EjectedShell.new()
+	var casing_mesh := CylinderMesh.new()
+	casing_mesh.top_radius = 0.0045
+	casing_mesh.bottom_radius = 0.0048
+	casing_mesh.height = 0.020
+	casing_mesh.radial_segments = 6
+	casing_mesh.rings = 1
+	shell.mesh = casing_mesh
+	shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shell.material_override = mat_brass()
+	scene_root.add_child(shell)
+
+	var spawn_basis: Basis = global_transform.basis
+	var spawn_pos: Vector3 = _ejection_point.global_position if _ejection_point != null else (global_position + spawn_basis.x * 0.025 + spawn_basis.y * 0.045 - spawn_basis.z * 0.02)
+	shell.global_position = spawn_pos
+	shell.global_basis = spawn_basis
+
+	var right_dir: Vector3 = spawn_basis.x.normalized()
+	var up_dir: Vector3 = spawn_basis.y.normalized()
+	var back_dir: Vector3 = spawn_basis.z.normalized()
+	shell.vel = (
+		right_dir * _rng.randf_range(1.65, 2.35)
+		+ up_dir * _rng.randf_range(1.15, 1.75)
+		+ back_dir * _rng.randf_range(0.15, 0.55)
+	)
+	shell.ang_vel = Vector3(
+		_rng.randf_range(-18.0, 18.0),
+		_rng.randf_range(-14.0, 14.0),
+		_rng.randf_range(-22.0, 22.0)
+	)
+
+
+static func mat_gunmetal(
+	base: Color = GrimeMaterials.GUNMETAL,
+	roughness: float = 0.28,
+	wear: float = 0.22,
+	metallic: float = 0.9
+) -> ShaderMaterial:
+	var m := GrimeMaterials.gunmetal(base, roughness, minf(wear, 0.25), metallic)
+	m.set_shader_parameter("bump_strength", 0.03)
+	m.set_shader_parameter("noise_scale", 4.5)
+	return m
+
+
+static func mat_tritium(color: Color = Color(0.25, 1.0, 0.35), energy: float = 3.5) -> StandardMaterial3D:
+	return GrimeMaterials.glow(color, energy, false)
+
+
+static func mat_leather_grip(color: Color = Color(0.12, 0.10, 0.08), grime: float = 0.4) -> ShaderMaterial:
+	return GrimeMaterials.leather(color, grime)
+
+
+static func mat_brass() -> StandardMaterial3D:
+	return GrimeMaterials.shared("weapon_brass", func() -> Material:
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.76, 0.58, 0.22)
+		m.metallic = 0.88
+		m.roughness = 0.28
+		return m
+	) as StandardMaterial3D
+
+
+static func create_beveled_box(size: Vector3, bevel: float = 0.004) -> ArrayMesh:
+	var hx: float = maxf(size.x * 0.5, 0.002)
+	var hy: float = maxf(size.y * 0.5, 0.002)
+	var hz: float = maxf(size.z * 0.5, 0.002)
+	var b: float = clampf(bevel, 0.0005, minf(hx, minf(hy, hz)) * 0.38)
+	var ix: float = hx - b
+	var iy: float = hy - b
+	var iz: float = hz - b
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1)
+
+	# Helper to add outward-facing triangle/quad using centroid outward test
+	var add_tri := func(a: Vector3, p_b: Vector3, c: Vector3) -> void:
+		var center: Vector3 = (a + p_b + c) / 3.0
+		var n: Vector3 = (p_b - a).cross(c - a)
+		if n.dot(center) >= 0.0:
+			st.add_vertex(a)
+			st.add_vertex(p_b)
+			st.add_vertex(c)
+		else:
+			st.add_vertex(a)
+			st.add_vertex(c)
+			st.add_vertex(p_b)
+
+	var add_quad := func(a: Vector3, p_b: Vector3, c: Vector3, d: Vector3) -> void:
+		add_tri.call(a, p_b, c)
+		add_tri.call(a, c, d)
+
+	# 6 main faces
+	add_quad.call(Vector3( ix,  hy,  iz), Vector3( ix,  hy, -iz), Vector3(-ix,  hy, -iz), Vector3(-ix,  hy,  iz)) # +Y
+	add_quad.call(Vector3(-ix, -hy,  iz), Vector3(-ix, -hy, -iz), Vector3( ix, -hy, -iz), Vector3( ix, -hy,  iz)) # -Y
+	add_quad.call(Vector3( hx, -iy,  iz), Vector3( hx, -iy, -iz), Vector3( hx,  iy, -iz), Vector3( hx,  iy,  iz)) # +X
+	add_quad.call(Vector3(-hx,  iy,  iz), Vector3(-hx,  iy, -iz), Vector3(-hx, -iy, -iz), Vector3(-hx, -iy,  iz)) # -X
+	add_quad.call(Vector3(-ix,  iy,  hz), Vector3(-ix, -iy,  hz), Vector3( ix, -iy,  hz), Vector3( ix,  iy,  hz)) # +Z
+	add_quad.call(Vector3( ix,  iy, -hz), Vector3( ix, -iy, -hz), Vector3(-ix, -iy, -hz), Vector3(-ix,  iy, -hz)) # -Z
+
+	# 12 edge bevels (4 along X, 4 along Y, 4 along Z)
+	for sy in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			add_quad.call(
+				Vector3(-ix, sy * hy, sz * iz),
+				Vector3( ix, sy * hy, sz * iz),
+				Vector3( ix, sy * iy, sz * hz),
+				Vector3(-ix, sy * iy, sz * hz)
+			)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			add_quad.call(
+				Vector3(sx * hx, -iy, sz * iz),
+				Vector3(sx * hx,  iy, sz * iz),
+				Vector3(sx * ix,  iy, sz * hz),
+				Vector3(sx * ix, -iy, sz * hz)
+			)
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			add_quad.call(
+				Vector3(sx * hx, sy * iy, -iz),
+				Vector3(sx * hx, sy * iy,  iz),
+				Vector3(sx * ix, sy * hy,  iz),
+				Vector3(sx * ix, sy * hy, -iz)
+			)
+
+	# 8 corner bevel triangles
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			for sz in [-1.0, 1.0]:
+				add_tri.call(
+					Vector3(sx * hx, sy * iy, sz * iz),
+					Vector3(sx * ix, sy * hy, sz * iz),
+					Vector3(sx * ix, sy * iy, sz * hz)
+				)
+
+	st.generate_normals()
+	return st.commit()
+
+
 # Virtual hooks for subclasses
 func _play_fire_sfx() -> void:
 	AudioManager.play_gunshot()
@@ -762,3 +913,21 @@ func _update_reload_visual(_progress: float) -> void:
 
 func _update_idle_visual(_delta: float) -> void:
 	pass
+
+
+class _EjectedShell extends MeshInstance3D:
+	var vel: Vector3 = Vector3.ZERO
+	var ang_vel: Vector3 = Vector3.ZERO
+	var _life: float = 0.55
+
+	func _process(delta: float) -> void:
+		_life -= delta
+		if _life <= 0.0:
+			queue_free()
+			return
+		vel.y -= 9.8 * delta
+		global_position += vel * delta
+		rotation += ang_vel * delta
+		if _life < 0.14:
+			var s: float = maxf(_life / 0.14, 0.01)
+			scale = Vector3(s, s, s)

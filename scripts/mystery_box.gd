@@ -558,17 +558,36 @@ func _update_status_label() -> void:
 
 
 func _build_box_mesh() -> void:
-	var mat_wood := MeshBuilder.create_flat_material(Color(0.24, 0.15, 0.10), 0.90, 0.06)
-	var mat_iron := MeshBuilder.create_flat_material(Color(0.14, 0.16, 0.20), 0.55, 0.68)
-	var mat_blue_glow := MeshBuilder.create_flat_material(
-		Color(0.24, 0.80, 1.0), 0.18, 0.0, Color(0.20, 0.76, 1.0), 3.4
+	var mat_wood := GrimeMaterials.shared(
+		"mbox_wood",
+		func() -> Material:
+			return GrimeMaterials.leather(Color(0.21, 0.125, 0.075), 0.68)
 	)
-	var mat_gold_trim := MeshBuilder.create_flat_material(Color(0.84, 0.66, 0.22), 0.36, 0.72)
+	var mat_wood_dark := GrimeMaterials.shared(
+		"mbox_wood_dark",
+		func() -> Material:
+			return GrimeMaterials.leather(Color(0.14, 0.085, 0.052), 0.78)
+	)
+	var mat_iron := GrimeMaterials.shared(
+		"mbox_iron",
+		func() -> Material:
+			return GrimeMaterials.rusted_metal(Color(0.20, 0.21, 0.22), 0.62, 0.82, GrimeMaterials.Space.OBJECT, 2.5)
+	)
+	var mat_brass := GrimeMaterials.shared(
+		"mbox_brass",
+		func() -> Material:
+			return GrimeMaterials.painted_metal(Color(0.62, 0.46, 0.16), 0.35, 0.58, GrimeMaterials.Space.OBJECT, 2.8)
+	)
+	var mat_blue_glow := GrimeMaterials.shared(
+		"mbox_blue_glow",
+		func() -> Material:
+			return GrimeMaterials.emissive_sign(Color(0.20, 0.78, 1.0), 3.0, 0.18, 11.7, Color(0.05, 0.14, 0.22))
+	)
 
-	# Solid chest base collider (Layer 1: World)
+	# Solid chest base collider (Layer 1: World) — kept intact for gameplay & navmesh
 	MeshBuilder.add_static_box(
 		self, "ChestCollisionBase",
-		Vector3(2.05, 0.76, 0.92), mat_wood,
+		Vector3(2.05, 0.76, 0.92), mat_wood_dark,
 		Vector3(0.0, 0.38, 0.0), Vector3.ZERO, 1
 	)
 
@@ -576,16 +595,36 @@ func _build_box_mesh() -> void:
 	chest_vis.name = "ChestVisuals"
 	add_child(chest_vis)
 
-	# Iron corner straps & base trim
-	MeshBuilder.add_mesh_part(chest_vis, "BasePlinth", MeshBuilder.create_faceted_box(Vector3(2.16, 0.14, 1.02)), mat_iron, Vector3(0.0, 0.07, 0.0))
-	for sx in [-0.96, 0.96]:
-		MeshBuilder.add_mesh_part(chest_vis, "CornerStrap_%d" % int(sx * 10), MeshBuilder.create_faceted_box(Vector3(0.14, 0.78, 0.98)), mat_iron, Vector3(sx, 0.39, 0.0))
-		MeshBuilder.add_mesh_part(chest_vis, "BlueCornerAccent_%d" % int(sx * 10), MeshBuilder.create_faceted_box(Vector3(0.08, 0.64, 1.02)), mat_blue_glow, Vector3(sx, 0.40, 0.0), Vector3.ZERO, false)
+	# Heavy rusted base plinth + horizontal plank siding along front/back/ends
+	MeshBuilder.add_mesh_part(chest_vis, "BasePlinth", _mbox_box(Vector3(2.16, 0.12, 1.02)), mat_iron, Vector3(0.0, 0.06, 0.0))
+	for py in [0.22, 0.42, 0.62]:
+		MeshBuilder.add_mesh_part(chest_vis, "FrontPlank_%d" % int(py * 100), _mbox_box(Vector3(1.98, 0.17, 0.04)), mat_wood, Vector3(0.0, py, 0.465))
+		MeshBuilder.add_mesh_part(chest_vis, "BackPlank_%d" % int(py * 100), _mbox_box(Vector3(1.98, 0.17, 0.04)), mat_wood, Vector3(0.0, py, -0.465))
+	for side_x in [-1.025, 1.025]:
+		for py in [0.22, 0.42, 0.62]:
+			MeshBuilder.add_mesh_part(chest_vis, "SidePlank", _mbox_box(Vector3(0.04, 0.17, 0.88)), mat_wood, Vector3(side_x, py, 0.0))
 
-	# Glowing blue interior floor bed & front mystery latch emblem
-	MeshBuilder.add_mesh_part(chest_vis, "GlowingInterior", MeshBuilder.create_faceted_box(Vector3(1.86, 0.06, 0.76)), mat_blue_glow, Vector3(0.0, 0.75, 0.0), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(chest_vis, "FrontLatch", MeshBuilder.create_faceted_box(Vector3(0.28, 0.24, 0.08)), mat_gold_trim, Vector3(0.0, 0.64, 0.48))
-	MeshBuilder.add_mesh_part(chest_vis, "FrontBlueStrip", MeshBuilder.create_faceted_box(Vector3(1.52, 0.08, 0.05)), mat_blue_glow, Vector3(0.0, 0.38, 0.48), Vector3.ZERO, false)
+	# Rusted iron corner brackets, vertical reinforcement straps & rivet studs
+	for sx in [-0.98, 0.98]:
+		MeshBuilder.add_mesh_part(chest_vis, "CornerStrap_%d" % int(sx * 10), _mbox_box(Vector3(0.14, 0.74, 0.98)), mat_iron, Vector3(sx, 0.39, 0.0))
+		for sz in [-0.47, 0.47]:
+			MeshBuilder.add_mesh_part(chest_vis, "CornerBracket", _mbox_box(Vector3(0.18, 0.12, 0.07)), mat_iron, Vector3(sx, 0.14, sz))
+			MeshBuilder.add_mesh_part(chest_vis, "CornerBracketTop", _mbox_box(Vector3(0.18, 0.10, 0.07)), mat_iron, Vector3(sx, 0.72, sz))
+			MeshBuilder.add_mesh_part(chest_vis, "Rivet", _mbox_box(Vector3(0.03, 0.03, 0.03)), mat_brass, Vector3(sx, 0.42, sz + (0.025 if sz > 0 else -0.025)))
+	# Center iron belly band
+	MeshBuilder.add_mesh_part(chest_vis, "CenterIronBand", _mbox_box(Vector3(0.10, 0.72, 0.96)), mat_iron, Vector3(0.0, 0.38, 0.0))
+
+	# Eerie glowing cyan interior bed + glowing seam slits along front & sides
+	MeshBuilder.add_mesh_part(chest_vis, "GlowingInterior", _mbox_box(Vector3(1.86, 0.06, 0.76)), mat_blue_glow, Vector3(0.0, 0.75, 0.0), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(chest_vis, "FrontGlowSlit", _mbox_box(Vector3(1.64, 0.032, 0.03)), mat_blue_glow, Vector3(0.0, 0.74, 0.475), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(chest_vis, "FrontLowerSlit", _mbox_box(Vector3(1.52, 0.04, 0.03)), mat_blue_glow, Vector3(0.0, 0.32, 0.48), Vector3.ZERO, false)
+	for sx in [-0.98, 0.98]:
+		MeshBuilder.add_mesh_part(chest_vis, "BlueCornerSlit_%d" % int(sx * 10), _mbox_box(Vector3(0.045, 0.54, 1.00)), mat_blue_glow, Vector3(sx, 0.40, 0.0), Vector3.ZERO, false)
+
+	# Heavy front latch, padlock hasp & stenciled brass emblem
+	MeshBuilder.add_mesh_part(chest_vis, "LatchPlate", _mbox_box(Vector3(0.28, 0.26, 0.05)), mat_iron, Vector3(0.0, 0.62, 0.49))
+	MeshBuilder.add_mesh_part(chest_vis, "LatchHasp", _mbox_box(Vector3(0.12, 0.16, 0.05)), mat_brass, Vector3(0.0, 0.64, 0.515))
+	MeshBuilder.add_mesh_part(chest_vis, "PadlockBody", _mbox_box(Vector3(0.09, 0.10, 0.04)), mat_brass, Vector3(0.0, 0.51, 0.525))
 
 	# Hinged Lid Pivot mounted on back top edge (z = -0.46, y = 0.76)
 	_lid_pivot = Node3D.new()
@@ -593,11 +632,21 @@ func _build_box_mesh() -> void:
 	_lid_pivot.position = Vector3(0.0, 0.76, -0.46)
 	chest_vis.add_child(_lid_pivot)
 
-	MeshBuilder.add_mesh_part(_lid_pivot, "LidBody", MeshBuilder.create_faceted_box(Vector3(2.08, 0.18, 0.94)), mat_wood, Vector3(0.0, 0.09, 0.46))
-	MeshBuilder.add_mesh_part(_lid_pivot, "LidIronRim", MeshBuilder.create_faceted_box(Vector3(2.14, 0.06, 0.98)), mat_iron, Vector3(0.0, 0.03, 0.46))
-	MeshBuilder.add_mesh_part(_lid_pivot, "LidGlowBarL", MeshBuilder.create_faceted_box(Vector3(0.55, 0.04, 0.14)), mat_blue_glow, Vector3(-0.52, 0.19, 0.46), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(_lid_pivot, "LidGlowBarR", MeshBuilder.create_faceted_box(Vector3(0.55, 0.04, 0.14)), mat_blue_glow, Vector3(0.52, 0.19, 0.46), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(_lid_pivot, "LidGoldCenter", MeshBuilder.create_faceted_box(Vector3(0.22, 0.05, 0.22)), mat_gold_trim, Vector3(0.0, 0.19, 0.46))
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidBody", _mbox_box(Vector3(2.08, 0.16, 0.94)), mat_wood, Vector3(0.0, 0.08, 0.46))
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidPlankCap", _mbox_box(Vector3(1.92, 0.05, 0.78)), mat_wood_dark, Vector3(0.0, 0.175, 0.46))
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidIronRim", _mbox_box(Vector3(2.14, 0.06, 0.98)), mat_iron, Vector3(0.0, 0.03, 0.46))
+	for hx in [-0.62, 0.62]:
+		MeshBuilder.add_mesh_part(_lid_pivot, "LidStrap", _mbox_box(Vector3(0.12, 0.21, 0.97)), mat_iron, Vector3(hx, 0.09, 0.46))
+		# Rear mechanical hinge barrel
+		var hinge := CylinderMesh.new()
+		hinge.top_radius = 0.042
+		hinge.bottom_radius = 0.042
+		hinge.height = 0.18
+		hinge.radial_segments = 10
+		MeshBuilder.add_mesh_part(_lid_pivot, "RearHinge", hinge, mat_iron, Vector3(hx, 0.0, -0.02), Vector3(0.0, 0.0, 90.0))
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidGlowBarL", _mbox_box(Vector3(0.48, 0.03, 0.10)), mat_blue_glow, Vector3(-0.34, 0.195, 0.46), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidGlowBarR", _mbox_box(Vector3(0.48, 0.03, 0.10)), mat_blue_glow, Vector3(0.34, 0.195, 0.46), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(_lid_pivot, "LidGoldCenter", _mbox_box(Vector3(0.20, 0.05, 0.20)), mat_brass, Vector3(0.0, 0.20, 0.46))
 
 	# Floating display weapon pivot
 	_display_pivot = Node3D.new()
@@ -613,6 +662,7 @@ func _build_box_mesh() -> void:
 	_inner_light.light_energy = 2.0
 	_inner_light.omni_range = 12.5
 	_inner_light.omni_attenuation = 1.3
+	_inner_light.light_volumetric_fog_energy = 1.5
 	_inner_light.shadow_enabled = false
 	add_child(_inner_light)
 
@@ -641,21 +691,92 @@ func _build_box_mesh() -> void:
 func _build_teddy_bear_mesh() -> Node3D:
 	var bear := Node3D.new()
 	bear.name = "TeddyBear"
-	var mat_fur := MeshBuilder.create_flat_material(Color(0.46, 0.28, 0.16), 0.92, 0.02)
-	var mat_snout := MeshBuilder.create_flat_material(Color(0.66, 0.48, 0.32), 0.88, 0.02)
-	var mat_bow := MeshBuilder.create_flat_material(Color(0.88, 0.14, 0.16), 0.6, 0.05)
-	var mat_eye := MeshBuilder.create_flat_material(Color(1.0, 0.16, 0.12), 0.15, 0.0, Color(1.0, 0.12, 0.08), 3.6)
+	var mat_fur := GrimeMaterials.shared(
+		"teddy_fur",
+		func() -> Material:
+			return GrimeMaterials.leather(Color(0.36, 0.21, 0.12), 0.58)
+	)
+	var mat_snout := GrimeMaterials.shared(
+		"teddy_snout",
+		func() -> Material:
+			return GrimeMaterials.leather(Color(0.54, 0.39, 0.26), 0.45)
+	)
+	var mat_bow := GrimeMaterials.shared(
+		"teddy_bow",
+		func() -> Material:
+			return GrimeMaterials.ragged_cloth(Color(0.55, 0.08, 0.09), 0.45, 0.0, -1.0, 1.0, 2.0, 0.1)
+	)
+	var mat_eye := GrimeMaterials.shared(
+		"teddy_eye",
+		func() -> Material:
+			return GrimeMaterials.glow(Color(1.0, 0.14, 0.08), 4.5, true)
+	)
+	var mat_nose := GrimeMaterials.shared(
+		"teddy_nose",
+		func() -> Material:
+			return GrimeMaterials.leather(Color(0.06, 0.05, 0.05), 0.3)
+	)
 
-	MeshBuilder.add_mesh_part(bear, "Torso", MeshBuilder.create_faceted_box(Vector3(0.32, 0.34, 0.24)), mat_fur, Vector3(0.0, 0.0, 0.0))
-	MeshBuilder.add_mesh_part(bear, "Head", MeshBuilder.create_faceted_sphere(0.19, 8, 5), mat_fur, Vector3(0.0, 0.31, 0.0))
-	MeshBuilder.add_mesh_part(bear, "EarL", MeshBuilder.create_faceted_sphere(0.068, 6, 4), mat_fur, Vector3(-0.15, 0.46, 0.0))
-	MeshBuilder.add_mesh_part(bear, "EarR", MeshBuilder.create_faceted_sphere(0.068, 6, 4), mat_fur, Vector3(0.15, 0.46, 0.0))
-	MeshBuilder.add_mesh_part(bear, "Snout", MeshBuilder.create_faceted_box(Vector3(0.12, 0.09, 0.09)), mat_snout, Vector3(0.0, 0.28, 0.16))
-	MeshBuilder.add_mesh_part(bear, "EyeL", MeshBuilder.create_faceted_sphere(0.028, 6, 4), mat_eye, Vector3(-0.07, 0.35, 0.16), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(bear, "EyeR", MeshBuilder.create_faceted_sphere(0.028, 6, 4), mat_eye, Vector3(0.07, 0.35, 0.16), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(bear, "Bowtie", MeshBuilder.create_faceted_box(Vector3(0.16, 0.06, 0.05)), mat_bow, Vector3(0.0, 0.16, 0.13))
-	MeshBuilder.add_mesh_part(bear, "ArmL", MeshBuilder.create_faceted_box(Vector3(0.11, 0.24, 0.11)), mat_fur, Vector3(-0.22, 0.04, 0.05), Vector3(-25.0, 0.0, 22.0))
-	MeshBuilder.add_mesh_part(bear, "ArmR", MeshBuilder.create_faceted_box(Vector3(0.11, 0.24, 0.11)), mat_fur, Vector3(0.22, 0.04, 0.05), Vector3(-25.0, 0.0, -22.0))
-	MeshBuilder.add_mesh_part(bear, "LegL", MeshBuilder.create_faceted_box(Vector3(0.12, 0.20, 0.14)), mat_fur, Vector3(-0.10, -0.22, 0.08), Vector3(-65.0, 0.0, 0.0))
-	MeshBuilder.add_mesh_part(bear, "LegR", MeshBuilder.create_faceted_box(Vector3(0.12, 0.20, 0.14)), mat_fur, Vector3(0.10, -0.22, 0.08), Vector3(-65.0, 0.0, 0.0))
+	var torso := SphereMesh.new()
+	torso.radius = 0.17
+	torso.height = 0.38
+	torso.radial_segments = 12
+	torso.rings = 8
+	MeshBuilder.add_mesh_part(bear, "Torso", torso, mat_fur, Vector3(0.0, 0.0, 0.0))
+
+	var head := SphereMesh.new()
+	head.radius = 0.18
+	head.height = 0.34
+	head.radial_segments = 14
+	head.rings = 8
+	MeshBuilder.add_mesh_part(bear, "Head", head, mat_fur, Vector3(0.0, 0.31, 0.0))
+
+	var ear := SphereMesh.new()
+	ear.radius = 0.065
+	ear.height = 0.12
+	ear.radial_segments = 10
+	ear.rings = 6
+	MeshBuilder.add_mesh_part(bear, "EarL", ear, mat_fur, Vector3(-0.145, 0.45, 0.0))
+	MeshBuilder.add_mesh_part(bear, "EarR", ear, mat_fur, Vector3(0.145, 0.45, 0.0))
+
+	var snout := SphereMesh.new()
+	snout.radius = 0.075
+	snout.height = 0.12
+	snout.radial_segments = 10
+	snout.rings = 6
+	MeshBuilder.add_mesh_part(bear, "Snout", snout, mat_snout, Vector3(0.0, 0.275, 0.145))
+
+	var nose := SphereMesh.new()
+	nose.radius = 0.025
+	nose.height = 0.04
+	nose.radial_segments = 8
+	nose.rings = 5
+	MeshBuilder.add_mesh_part(bear, "Nose", nose, mat_nose, Vector3(0.0, 0.295, 0.205))
+
+	var eye := SphereMesh.new()
+	eye.radius = 0.024
+	eye.height = 0.048
+	eye.radial_segments = 8
+	eye.rings = 5
+	MeshBuilder.add_mesh_part(bear, "EyeL", eye, mat_eye, Vector3(-0.068, 0.345, 0.152), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(bear, "EyeR", eye, mat_eye, Vector3(0.068, 0.345, 0.152), Vector3.ZERO, false)
+
+	MeshBuilder.add_mesh_part(bear, "BowtieL", _mbox_box(Vector3(0.08, 0.055, 0.04)), mat_bow, Vector3(-0.045, 0.16, 0.13), Vector3(0.0, 0.0, 14.0))
+	MeshBuilder.add_mesh_part(bear, "BowtieR", _mbox_box(Vector3(0.08, 0.055, 0.04)), mat_bow, Vector3(0.045, 0.16, 0.13), Vector3(0.0, 0.0, -14.0))
+	MeshBuilder.add_mesh_part(bear, "BowtieKnot", _mbox_box(Vector3(0.036, 0.04, 0.048)), mat_bow, Vector3(0.0, 0.16, 0.135))
+
+	var limb := CapsuleMesh.new()
+	limb.radius = 0.055
+	limb.height = 0.24
+	limb.radial_segments = 10
+	MeshBuilder.add_mesh_part(bear, "ArmL", limb, mat_fur, Vector3(-0.20, 0.04, 0.05), Vector3(-25.0, 0.0, 24.0))
+	MeshBuilder.add_mesh_part(bear, "ArmR", limb, mat_fur, Vector3(0.20, 0.04, 0.05), Vector3(-25.0, 0.0, -24.0))
+	MeshBuilder.add_mesh_part(bear, "LegL", limb, mat_fur, Vector3(-0.10, -0.20, 0.08), Vector3(-68.0, 0.0, 0.0))
+	MeshBuilder.add_mesh_part(bear, "LegR", limb, mat_fur, Vector3(0.10, -0.20, 0.08), Vector3(-68.0, 0.0, 0.0))
 	return bear
+
+
+static func _mbox_box(sz: Vector3) -> BoxMesh:
+	var b := BoxMesh.new()
+	b.size = sz
+	return b

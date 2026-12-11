@@ -135,41 +135,41 @@ var _anim_time: float = 0.0
 var _rng := RandomNumberGenerator.new()
 
 # Shared low-poly materials
-var _mat_asphalt: StandardMaterial3D
-var _mat_road_line: StandardMaterial3D
-var _mat_crosswalk: StandardMaterial3D
-var _mat_sidewalk: StandardMaterial3D
-var _mat_alley_floor: StandardMaterial3D
-var _mat_building_a: StandardMaterial3D
-var _mat_building_b: StandardMaterial3D
-var _mat_building_c: StandardMaterial3D
-var _mat_brick: StandardMaterial3D
-var _mat_corrugated: StandardMaterial3D
-var _mat_wood_board: StandardMaterial3D
-var _mat_dark_metal: StandardMaterial3D
-var _mat_steel: StandardMaterial3D
-var _mat_concrete: StandardMaterial3D
-var _mat_hazard: StandardMaterial3D
-var _mat_rubble: StandardMaterial3D
-var _mat_car_rust: StandardMaterial3D
-var _mat_car_char: StandardMaterial3D
-var _mat_window_dark: StandardMaterial3D
-var _mat_lamp_sodium: StandardMaterial3D
-var _mat_neon_cyan: StandardMaterial3D
-var _mat_neon_pink: StandardMaterial3D
-var _mat_beacon_red: StandardMaterial3D
-var _mat_beacon_cyan: StandardMaterial3D
-var _mat_beacon_green: StandardMaterial3D
-var _mat_crate_glow: StandardMaterial3D
+var _mat_asphalt: Material
+var _mat_road_line: Material
+var _mat_crosswalk: Material
+var _mat_sidewalk: Material
+var _mat_alley_floor: Material
+var _mat_building_a: Material
+var _mat_building_b: Material
+var _mat_building_c: Material
+var _mat_brick: Material
+var _mat_corrugated: Material
+var _mat_wood_board: Material
+var _mat_dark_metal: Material
+var _mat_steel: Material
+var _mat_concrete: Material
+var _mat_hazard: Material
+var _mat_rubble: Material
+var _mat_car_rust: Material
+var _mat_car_char: Material
+var _mat_window_dark: Material
+var _mat_lamp_sodium: Material
+var _mat_neon_cyan: Material
+var _mat_neon_pink: Material
+var _mat_beacon_red: Material
+var _mat_beacon_cyan: Material
+var _mat_beacon_green: Material
+var _mat_crate_glow: Material
 
 # Milestone 6 biome accent materials
-var _mat_foliage: StandardMaterial3D
-var _mat_foliage_dark: StandardMaterial3D
-var _mat_picket_wood: StandardMaterial3D
-var _mat_barrel_hazard: StandardMaterial3D
-var _mat_fire_core: StandardMaterial3D
-var _mat_fire_tip: StandardMaterial3D
-var _mat_window_lit: StandardMaterial3D
+var _mat_foliage: Material
+var _mat_foliage_dark: Material
+var _mat_picket_wood: Material
+var _mat_barrel_hazard: Material
+var _mat_fire_core: Material
+var _mat_fire_tip: Material
+var _mat_window_lit: Material
 
 
 func _is_headless() -> bool:
@@ -237,6 +237,7 @@ func generate_zone(seed_value: int = -1, biome_override: int = -1) -> int:
 	_build_pack_a_punch()
 	_build_mystery_box()
 	_build_wall_buys()
+	_build_perk_set_pieces()
 	_scatter_obstacles()
 	_build_supply_crates()
 	_bake_navigation()
@@ -573,109 +574,175 @@ func _clear_existing_zone() -> void:
 
 
 func _init_materials() -> void:
+	var bk: String = "zg_%d_" % int(biome_type)
+
 	# Base shared materials
-	_mat_wood_board = MeshBuilder.create_flat_material(Color(0.42, 0.30, 0.19), 0.92, 0.02)
-	_mat_dark_metal = MeshBuilder.create_flat_material(Color(0.13, 0.14, 0.16), 0.66, 0.48)
-	_mat_steel = MeshBuilder.create_flat_material(Color(0.29, 0.34, 0.38), 0.68, 0.42)
-	_mat_concrete = MeshBuilder.create_flat_material(Color(0.38, 0.39, 0.38), 0.94, 0.03)
-	_mat_hazard = MeshBuilder.create_flat_material(Color(0.84, 0.58, 0.12), 0.78, 0.06)
-	_mat_rubble = MeshBuilder.create_flat_material(Color(0.31, 0.30, 0.28), 0.96, 0.02)
-	_mat_car_rust = MeshBuilder.create_flat_material(Color(0.36, 0.21, 0.16), 0.86, 0.24)
-	_mat_car_char = MeshBuilder.create_flat_material(Color(0.16, 0.17, 0.19), 0.88, 0.20)
-	_mat_window_dark = MeshBuilder.create_flat_material(Color(0.07, 0.09, 0.12), 0.40, 0.25)
-	_mat_beacon_red = MeshBuilder.create_flat_material(
-		Color(0.96, 0.18, 0.14), 0.25, 0.0, Color(1.0, 0.16, 0.10), 3.0
+	_mat_wood_board = MeshBuilder.create_flat_material(Color(0.36, 0.25, 0.16), 0.92, 0.02)
+	_mat_dark_metal = GrimeMaterials.shared("zg_dark_metal", func() -> Material:
+		return GrimeMaterials.rusted_metal(Color(0.16, 0.17, 0.18), 0.48, 0.82, GrimeMaterials.Space.WORLD, 1.2)
 	)
-	_mat_beacon_cyan = MeshBuilder.create_flat_material(
-		Color(0.22, 0.90, 1.0), 0.2, 0.0, Color(0.20, 0.86, 1.0), 3.6
+	_mat_steel = GrimeMaterials.shared("zg_steel", func() -> Material:
+		return GrimeMaterials.painted_metal(Color(0.24, 0.28, 0.31), 0.40, 0.55, GrimeMaterials.Space.WORLD, 1.3)
 	)
-	_mat_beacon_green = MeshBuilder.create_flat_material(
-		Color(0.24, 0.96, 0.52), 0.2, 0.0, Color(0.20, 0.95, 0.48), 3.4
+	_mat_concrete = GrimeMaterials.shared(bk + "concrete", func() -> Material:
+		var c := Color(0.32, 0.31, 0.28) if biome_type == BiomeType.OVERGROWN_SUBURB else GrimeMaterials.CONCRETE_GREY
+		return GrimeMaterials.concrete(c, 0.78, 1.25, 0.55)
 	)
-	_mat_crate_glow = MeshBuilder.create_flat_material(
-		Color(0.36, 0.96, 0.56), 0.2, 0.0, Color(0.28, 0.92, 0.48), 2.6
+	_mat_hazard = GrimeMaterials.shared(bk + "hazard", func() -> Material:
+		var hc := Color(0.76, 0.54, 0.10) if biome_type == BiomeType.INDUSTRIAL_HAZARD else Color(0.68, 0.46, 0.10)
+		return GrimeMaterials.painted_metal(hc, 0.38, 0.65, GrimeMaterials.Space.WORLD, 1.8)
+	)
+	_mat_rubble = MeshBuilder.create_flat_material(Color(0.26, 0.25, 0.23), 0.96, 0.02)
+	_mat_car_rust = GrimeMaterials.shared("zg_car_rust", func() -> Material:
+		return GrimeMaterials.rusted_metal(Color(0.32, 0.18, 0.13), 0.78, 0.70, GrimeMaterials.Space.WORLD, 1.4)
+	)
+	_mat_car_char = GrimeMaterials.shared("zg_car_char", func() -> Material:
+		return GrimeMaterials.rusted_metal(Color(0.13, 0.14, 0.15), 0.45, 0.72, GrimeMaterials.Space.WORLD, 1.4)
+	)
+	_mat_window_dark = GrimeMaterials.shared("zg_window_dark", func() -> Material:
+		return GrimeMaterials.grimy_glass(Color(0.05, 0.07, 0.08), 0.75, Color.BLACK, 0.0)
+	)
+	_mat_beacon_red = GrimeMaterials.shared("zg_beacon_red", func() -> Material:
+		return GrimeMaterials.emissive_sign(Color(1.0, 0.14, 0.08), 3.4, 0.35, 1.1)
+	)
+	_mat_beacon_cyan = GrimeMaterials.shared("zg_beacon_cyan", func() -> Material:
+		return GrimeMaterials.emissive_sign(Color(0.20, 0.86, 1.0), 3.6, 0.08, 2.2)
+	)
+	_mat_beacon_green = GrimeMaterials.shared("zg_beacon_green", func() -> Material:
+		return GrimeMaterials.emissive_sign(Color(0.20, 0.95, 0.48), 3.4, 0.08, 3.3)
+	)
+	_mat_crate_glow = GrimeMaterials.shared("zg_crate_glow", func() -> Material:
+		return GrimeMaterials.emissive_sign(Color(0.28, 0.92, 0.48), 2.6, 0.12, 4.4)
 	)
 
 	# Biome-specific accent materials
-	_mat_foliage = MeshBuilder.create_flat_material(Color(0.24, 0.42, 0.19), 0.95, 0.0)
-	_mat_foliage_dark = MeshBuilder.create_flat_material(Color(0.16, 0.29, 0.13), 0.96, 0.0)
-	_mat_picket_wood = MeshBuilder.create_flat_material(Color(0.68, 0.64, 0.56), 0.92, 0.02)
-	_mat_barrel_hazard = MeshBuilder.create_flat_material(Color(0.22, 0.34, 0.20), 0.62, 0.42)
+	_mat_foliage = MeshBuilder.create_flat_material(Color(0.20, 0.34, 0.15), 0.95, 0.0)
+	_mat_foliage_dark = MeshBuilder.create_flat_material(Color(0.13, 0.23, 0.10), 0.96, 0.0)
+	_mat_picket_wood = MeshBuilder.create_flat_material(Color(0.56, 0.52, 0.45), 0.92, 0.02)
+	_mat_barrel_hazard = GrimeMaterials.shared("zg_barrel_hazard", func() -> Material:
+		return GrimeMaterials.painted_metal(Color(0.20, 0.30, 0.18), 0.48, 0.65, GrimeMaterials.Space.WORLD, 1.8)
+	)
 	_mat_fire_core = MeshBuilder.create_flat_material(
 		Color(1.0, 0.54, 0.12), 0.20, 0.0, Color(1.0, 0.42, 0.08), 3.4
 	)
 	_mat_fire_tip = MeshBuilder.create_flat_material(
 		Color(1.0, 0.86, 0.28), 0.18, 0.0, Color(1.0, 0.72, 0.16), 3.8
 	)
-	_mat_window_lit = MeshBuilder.create_flat_material(
-		Color(0.88, 0.76, 0.46), 0.30, 0.0, Color(0.92, 0.74, 0.38), 1.65
+	_mat_window_lit = GrimeMaterials.shared("zg_window_lit", func() -> Material:
+		return GrimeMaterials.grimy_glass(Color(0.12, 0.11, 0.08), 0.82, Color(0.92, 0.70, 0.34), 1.4)
 	)
 
 	# Biome-tailored district palette
 	match biome_type:
 		BiomeType.OVERGROWN_SUBURB:
-			_mat_asphalt = MeshBuilder.create_flat_material(Color(0.22, 0.22, 0.21), 0.96, 0.02)
-			_mat_road_line = MeshBuilder.create_flat_material(Color(0.76, 0.64, 0.26), 0.90, 0.02)
-			_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.72, 0.70, 0.66), 0.92, 0.02)
-			_mat_sidewalk = MeshBuilder.create_flat_material(Color(0.44, 0.42, 0.38), 0.95, 0.02)
-			_mat_alley_floor = MeshBuilder.create_flat_material(Color(0.26, 0.30, 0.22), 0.97, 0.01)
-			_mat_building_a = MeshBuilder.create_flat_material(Color(0.50, 0.46, 0.39), 0.93, 0.02)
-			_mat_building_b = MeshBuilder.create_flat_material(Color(0.38, 0.44, 0.39), 0.93, 0.02)
-			_mat_building_c = MeshBuilder.create_flat_material(Color(0.48, 0.37, 0.31), 0.92, 0.03)
-			_mat_brick = MeshBuilder.create_flat_material(Color(0.48, 0.28, 0.22), 0.94, 0.02)
-			_mat_corrugated = MeshBuilder.create_flat_material(Color(0.34, 0.36, 0.32), 0.84, 0.20)
-			_mat_concrete = MeshBuilder.create_flat_material(Color(0.46, 0.44, 0.40), 0.95, 0.02)
-			_mat_lamp_sodium = MeshBuilder.create_flat_material(
-				Color(1.0, 0.84, 0.50), 0.25, 0.0, Color(1.0, 0.72, 0.32), 2.4
+			_mat_asphalt = GrimeMaterials.shared(bk + "asphalt", func() -> Material:
+				return GrimeMaterials.wet_floor(Color(0.17, 0.17, 0.16), 0.45, 0.45)
 			)
-			_mat_neon_cyan = MeshBuilder.create_flat_material(
-				Color(0.46, 0.88, 0.78), 0.25, 0.0, Color(0.36, 0.80, 0.70), 2.2
+			_mat_road_line = MeshBuilder.create_flat_material(Color(0.68, 0.56, 0.22), 0.90, 0.02)
+			_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.64, 0.62, 0.58), 0.92, 0.02)
+			_mat_sidewalk = GrimeMaterials.shared(bk + "sidewalk", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.32, 0.31, 0.28), 0.72, 0.0, 0.7)
 			)
-			_mat_neon_pink = MeshBuilder.create_flat_material(
-				Color(0.96, 0.52, 0.34), 0.25, 0.0, Color(0.96, 0.42, 0.24), 2.2
+			_mat_alley_floor = GrimeMaterials.shared(bk + "alley_floor", func() -> Material:
+				return GrimeMaterials.wet_floor(Color(0.20, 0.23, 0.17), 0.60, 0.55)
+			)
+			_mat_building_a = GrimeMaterials.shared(bk + "bld_a", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.36, 0.33, 0.28), 0.75, 1.4, 0.5)
+			)
+			_mat_building_b = GrimeMaterials.shared(bk + "bld_b", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.28, 0.32, 0.28), 0.75, 1.4, 0.5)
+			)
+			_mat_building_c = GrimeMaterials.shared(bk + "bld_c", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.35, 0.27, 0.23), 0.75, 1.4, 0.5)
+			)
+			_mat_brick = GrimeMaterials.shared(bk + "brick", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.38, 0.22, 0.17), 0.74, 0.42, 0.75)
+			)
+			_mat_corrugated = GrimeMaterials.shared(bk + "corrugated", func() -> Material:
+				return GrimeMaterials.rusted_metal(Color(0.28, 0.30, 0.26), 0.48, 0.75, GrimeMaterials.Space.WORLD, 1.1)
+			)
+			_mat_lamp_sodium = GrimeMaterials.shared(bk + "lamp_sodium", func() -> Material:
+				return GrimeMaterials.emissive_sign(Color(1.0, 0.72, 0.32), 2.8, 0.20, 5.1)
+			)
+			_mat_neon_cyan = GrimeMaterials.shared(bk + "neon_cyan", func() -> Material:
+				return GrimeMaterials.emissive_sign(Color(0.36, 0.80, 0.70), 2.6, 0.30, 6.2)
+			)
+			_mat_neon_pink = GrimeMaterials.shared(bk + "neon_pink", func() -> Material:
+				return GrimeMaterials.emissive_sign(Color(0.96, 0.42, 0.24), 2.6, 0.35, 7.3)
 			)
 
 		BiomeType.INDUSTRIAL_HAZARD:
-			_mat_asphalt = MeshBuilder.create_flat_material(Color(0.15, 0.17, 0.16), 0.92, 0.05)
-			_mat_road_line = MeshBuilder.create_flat_material(Color(0.84, 0.68, 0.16), 0.86, 0.04)
-			_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.58, 0.60, 0.54), 0.90, 0.04)
-			_mat_sidewalk = MeshBuilder.create_flat_material(Color(0.28, 0.31, 0.28), 0.93, 0.06)
-			_mat_alley_floor = MeshBuilder.create_flat_material(Color(0.18, 0.22, 0.18), 0.95, 0.04)
-			_mat_building_a = MeshBuilder.create_flat_material(Color(0.27, 0.30, 0.28), 0.86, 0.22)
-			_mat_building_b = MeshBuilder.create_flat_material(Color(0.34, 0.27, 0.22), 0.88, 0.24)
-			_mat_building_c = MeshBuilder.create_flat_material(Color(0.22, 0.27, 0.25), 0.80, 0.30)
-			_mat_brick = MeshBuilder.create_flat_material(Color(0.35, 0.24, 0.19), 0.92, 0.08)
-			_mat_corrugated = MeshBuilder.create_flat_material(Color(0.25, 0.30, 0.27), 0.72, 0.42)
-			_mat_hazard = MeshBuilder.create_flat_material(Color(0.92, 0.68, 0.12), 0.72, 0.08)
-			_mat_lamp_sodium = MeshBuilder.create_flat_material(
-				Color(0.86, 0.96, 0.56), 0.22, 0.0, Color(0.76, 0.92, 0.38), 2.8
+			_mat_asphalt = GrimeMaterials.shared(bk + "asphalt", func() -> Material:
+				return GrimeMaterials.wet_floor(Color(0.13, 0.15, 0.14), 0.65, 0.45)
 			)
-			_mat_neon_cyan = MeshBuilder.create_flat_material(
-				Color(0.42, 0.96, 0.46), 0.22, 0.0, Color(0.32, 0.92, 0.38), 2.8
+			_mat_road_line = MeshBuilder.create_flat_material(Color(0.76, 0.60, 0.14), 0.86, 0.04)
+			_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.52, 0.54, 0.48), 0.90, 0.04)
+			_mat_sidewalk = GrimeMaterials.shared(bk + "sidewalk", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.22, 0.25, 0.22), 0.78, 0.0, 0.7)
 			)
-			_mat_neon_pink = MeshBuilder.create_flat_material(
-				Color(1.0, 0.54, 0.18), 0.22, 0.0, Color(1.0, 0.44, 0.12), 2.8
+			_mat_alley_floor = GrimeMaterials.shared(bk + "alley_floor", func() -> Material:
+				return GrimeMaterials.wet_floor(Color(0.14, 0.18, 0.14), 0.75, 0.55)
+			)
+			_mat_building_a = GrimeMaterials.shared(bk + "bld_a", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.22, 0.25, 0.23), 0.80, 1.35, 0.55)
+			)
+			_mat_building_b = GrimeMaterials.shared(bk + "bld_b", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.27, 0.22, 0.18), 0.80, 1.35, 0.55)
+			)
+			_mat_building_c = GrimeMaterials.shared(bk + "bld_c", func() -> Material:
+				return GrimeMaterials.painted_metal(Color(0.18, 0.23, 0.21), 0.45, 0.60, GrimeMaterials.Space.WORLD, 1.1)
+			)
+			_mat_brick = GrimeMaterials.shared(bk + "brick", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.28, 0.19, 0.15), 0.78, 0.42, 0.75)
+			)
+			_mat_corrugated = GrimeMaterials.shared(bk + "corrugated", func() -> Material:
+				return GrimeMaterials.rusted_metal(Color(0.22, 0.26, 0.24), 0.58, 0.80, GrimeMaterials.Space.WORLD, 1.1)
+			)
+			_mat_lamp_sodium = GrimeMaterials.shared(bk + "lamp_sodium", func() -> Material:
+				return GrimeMaterials.emissive_sign(Color(0.76, 0.92, 0.38), 3.0, 0.22, 5.2)
+			)
+			_mat_neon_cyan = GrimeMaterials.shared(bk + "neon_cyan", func() -> Material:
+				return GrimeMaterials.emissive_sign(Color(0.32, 0.92, 0.38), 3.0, 0.35, 6.3)
+			)
+			_mat_neon_pink = GrimeMaterials.shared(bk + "neon_pink", func() -> Material:
+				return GrimeMaterials.emissive_sign(Color(1.0, 0.44, 0.12), 3.0, 0.40, 7.4)
 			)
 
 		_: # BiomeType.MIDNIGHT_DOWNTOWN
-			_mat_asphalt = MeshBuilder.create_flat_material(Color(0.11, 0.13, 0.16), 0.82, 0.10)
-			_mat_road_line = MeshBuilder.create_flat_material(Color(0.78, 0.64, 0.20), 0.86, 0.04)
-			_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.66, 0.69, 0.74), 0.88, 0.04)
-			_mat_sidewalk = MeshBuilder.create_flat_material(Color(0.24, 0.26, 0.30), 0.90, 0.06)
-			_mat_alley_floor = MeshBuilder.create_flat_material(Color(0.15, 0.17, 0.20), 0.92, 0.06)
-			_mat_building_a = MeshBuilder.create_flat_material(Color(0.21, 0.24, 0.31), 0.88, 0.12)
-			_mat_building_b = MeshBuilder.create_flat_material(Color(0.26, 0.23, 0.26), 0.90, 0.08)
-			_mat_building_c = MeshBuilder.create_flat_material(Color(0.18, 0.22, 0.28), 0.82, 0.20)
-			_mat_brick = MeshBuilder.create_flat_material(Color(0.32, 0.21, 0.22), 0.92, 0.05)
-			_mat_corrugated = MeshBuilder.create_flat_material(Color(0.20, 0.24, 0.29), 0.76, 0.34)
-			_mat_lamp_sodium = MeshBuilder.create_flat_material(
-				Color(1.0, 0.82, 0.46), 0.22, 0.0, Color(1.0, 0.72, 0.30), 3.4
+			_mat_asphalt = GrimeMaterials.shared(bk + "asphalt", func() -> Material:
+				return GrimeMaterials.wet_floor(Color(0.11, 0.125, 0.14), 0.72, 0.45)
 			)
-			_mat_neon_cyan = MeshBuilder.create_flat_material(
-				Color(0.28, 0.92, 1.0), 0.18, 0.0, Color(0.22, 0.88, 1.0), 3.8
+			_mat_road_line = MeshBuilder.create_flat_material(Color(0.70, 0.58, 0.18), 0.86, 0.04)
+			_mat_crosswalk = MeshBuilder.create_flat_material(Color(0.58, 0.60, 0.64), 0.88, 0.04)
+			_mat_sidewalk = GrimeMaterials.shared(bk + "sidewalk", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.20, 0.22, 0.24), 0.78, 0.0, 0.7)
 			)
-			_mat_neon_pink = MeshBuilder.create_flat_material(
-				Color(0.98, 0.30, 0.56), 0.18, 0.0, Color(1.0, 0.22, 0.48), 3.5
+			_mat_alley_floor = GrimeMaterials.shared(bk + "alley_floor", func() -> Material:
+				return GrimeMaterials.wet_floor(Color(0.13, 0.15, 0.17), 0.78, 0.55)
+			)
+			_mat_building_a = GrimeMaterials.shared(bk + "bld_a", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.18, 0.21, 0.25), 0.78, 1.4, 0.5)
+			)
+			_mat_building_b = GrimeMaterials.shared(bk + "bld_b", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.22, 0.20, 0.22), 0.78, 1.4, 0.5)
+			)
+			_mat_building_c = GrimeMaterials.shared(bk + "bld_c", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.16, 0.19, 0.23), 0.78, 1.4, 0.5)
+			)
+			_mat_brick = GrimeMaterials.shared(bk + "brick", func() -> Material:
+				return GrimeMaterials.concrete(Color(0.26, 0.17, 0.18), 0.76, 0.42, 0.75)
+			)
+			_mat_corrugated = GrimeMaterials.shared(bk + "corrugated", func() -> Material:
+				return GrimeMaterials.rusted_metal(Color(0.18, 0.21, 0.25), 0.50, 0.78, GrimeMaterials.Space.WORLD, 1.1)
+			)
+			_mat_lamp_sodium = GrimeMaterials.shared(bk + "lamp_sodium", func() -> Material:
+				return GrimeMaterials.emissive_sign(Color(1.0, 0.72, 0.30), 3.4, 0.20, 5.3)
+			)
+			_mat_neon_cyan = GrimeMaterials.shared(bk + "neon_cyan", func() -> Material:
+				return GrimeMaterials.emissive_sign(Color(0.22, 0.88, 1.0), 3.8, 0.30, 6.4)
+			)
+			_mat_neon_pink = GrimeMaterials.shared(bk + "neon_pink", func() -> Material:
+				return GrimeMaterials.emissive_sign(Color(1.0, 0.22, 0.48), 3.5, 0.38, 7.5)
 			)
 
 
@@ -685,115 +752,32 @@ func _build_environment_and_lights() -> void:
 	if _is_headless():
 		return
 
-	var env := Environment.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	var sun := DirectionalLight3D.new()
-	sun.name = "DistrictSunMoonLight"
-	sun.shadow_enabled = true
-	sun.shadow_bias = 0.04
+	var profile: Atmosphere.Profile
+	var moon_energy: float = 0.6
+	var moon_color := Color(0.55, 0.68, 0.70)
+	var moon_pitch: float = -52.0
 
 	match biome_type:
 		BiomeType.OVERGROWN_SUBURB:
-			# Warm golden late-afternoon / dusk suburban atmosphere
-			sky_mat.sky_top_color = Color(0.18, 0.27, 0.46)
-			sky_mat.sky_horizon_color = Color(0.84, 0.54, 0.32)
-			sky_mat.ground_bottom_color = Color(0.14, 0.12, 0.10)
-			sky_mat.ground_horizon_color = Color(0.46, 0.34, 0.25)
-			sky_mat.sky_curve = 0.28
-
-			env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-			env.ambient_light_color = Color(0.48, 0.41, 0.35)
-			env.ambient_light_energy = 0.86
-
-			env.tonemap_mode = Environment.TONE_MAPPER_ACES
-			env.tonemap_exposure = 1.12
-
-			env.fog_enabled = true
-			env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-			env.fog_light_color = Color(0.56, 0.42, 0.30)
-			env.fog_light_energy = 0.92
-			env.fog_density = 0.0095
-
-			env.glow_enabled = true
-			env.glow_intensity = 0.42
-			env.glow_bloom = 0.14
-			env.glow_hdr_threshold = 1.12
-
-			sun.light_color = Color(1.0, 0.80, 0.54)
-			sun.light_energy = 1.48
-			sun.rotation_degrees = Vector3(-28.0, light_yaw, 0.0)
-
+			profile = Atmosphere.Profile.DUSK
+			moon_energy = 0.7
+			moon_color = Color(0.75, 0.66, 0.52)
+			moon_pitch = -32.0
 		BiomeType.INDUSTRIAL_HAZARD:
-			# Cool overcast / toxic-tint industrial smog atmosphere
-			sky_mat.sky_top_color = Color(0.14, 0.19, 0.17)
-			sky_mat.sky_horizon_color = Color(0.32, 0.39, 0.29)
-			sky_mat.ground_bottom_color = Color(0.08, 0.10, 0.09)
-			sky_mat.ground_horizon_color = Color(0.22, 0.26, 0.21)
-			sky_mat.sky_curve = 0.24
-
-			env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-			env.ambient_light_color = Color(0.27, 0.33, 0.27)
-			env.ambient_light_energy = 0.80
-
-			env.tonemap_mode = Environment.TONE_MAPPER_ACES
-			env.tonemap_exposure = 1.06
-
-			env.fog_enabled = true
-			env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-			env.fog_light_color = Color(0.24, 0.31, 0.23)
-			env.fog_light_energy = 0.95
-			env.fog_density = 0.0155
-
-			env.glow_enabled = true
-			env.glow_intensity = 0.46
-			env.glow_bloom = 0.16
-			env.glow_hdr_threshold = 1.08
-
-			sun.light_color = Color(0.78, 0.89, 0.74)
-			sun.light_energy = 1.06
-			sun.rotation_degrees = Vector3(-58.0, light_yaw, 0.0)
-
+			profile = Atmosphere.Profile.TOXIC
+			moon_energy = 0.6
+			moon_color = Color(0.56, 0.68, 0.55)
+			moon_pitch = -54.0
 		_: # BiomeType.MIDNIGHT_DOWNTOWN
-			# Deep twilight / midnight urban atmosphere with punchy neon accents
-			sky_mat.sky_top_color = Color(0.025, 0.035, 0.085)
-			sky_mat.sky_horizon_color = Color(0.10, 0.12, 0.22)
-			sky_mat.ground_bottom_color = Color(0.04, 0.05, 0.08)
-			sky_mat.ground_horizon_color = Color(0.08, 0.10, 0.16)
-			sky_mat.sky_curve = 0.20
+			profile = Atmosphere.Profile.MIDNIGHT
+			moon_energy = 0.55
+			moon_color = Color(0.48, 0.60, 0.72)
+			moon_pitch = -52.0
 
-			env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-			env.ambient_light_color = Color(0.20, 0.24, 0.35)
-			env.ambient_light_energy = 0.68
-
-			env.tonemap_mode = Environment.TONE_MAPPER_ACES
-			env.tonemap_exposure = 1.08
-
-			env.fog_enabled = true
-			env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-			env.fog_light_color = Color(0.09, 0.11, 0.19)
-			env.fog_light_energy = 0.88
-			env.fog_density = 0.0145
-
-			env.glow_enabled = true
-			env.glow_intensity = 0.56
-			env.glow_bloom = 0.24
-			env.glow_hdr_threshold = 1.04
-
-			sun.light_color = Color(0.68, 0.78, 1.0)
-			sun.light_energy = 0.96
-			sun.rotation_degrees = Vector3(-52.0, light_yaw, 0.0)
-
-	var sky := Sky.new()
-	sky.sky_material = sky_mat
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-
-	var world_env := WorldEnvironment.new()
-	world_env.name = "ZoneWorldEnvironment"
-	world_env.environment = env
-	add_child(world_env)
-
-	add_child(sun)
+	add_child(Atmosphere.create_world_environment(profile, "ZoneWorldEnvironment"))
+	var moon := Atmosphere.create_moon_light(moon_energy, moon_color, moon_pitch, light_yaw)
+	moon.name = "DistrictSunMoonLight"
+	add_child(moon)
 
 
 func _generate_grid_layout() -> void:
@@ -1251,7 +1235,7 @@ func _build_tile_intersection(gx: int, gz: int, center: Vector3, mask: int, is_a
 	for idx in range(corner_offsets.size()):
 		var cp: Vector3 = corner_offsets[idx]
 		var h: float = _rng.randf_range(4.4, 7.2)
-		var mat: StandardMaterial3D = _pick_building_mat()
+		var mat: Material = _pick_building_mat()
 		MeshBuilder.add_static_box(
 			_geometry_root, "IntCorner_%d_%d_%d" % [gx, gz, idx],
 			Vector3(3.2, h, 3.2), mat, center + cp + Vector3(0.0, h * 0.5, 0.0), Vector3.ZERO, 1
@@ -1279,29 +1263,21 @@ func _build_tile_alleyway(gx: int, gz: int, center: Vector3, mask: int) -> void:
 	# Thicker industrial brick/corrugated walls narrowing the alley to a tense ~4.8m corridor
 	_build_closed_edge_structures(gx, gz, center, mask, 4.1, true)
 
-	# Overhead industrial pipe bridges for distinct low-poly alleyway silhouette
+	# Overhead industrial pipe bridges & ribbed air duct for distinct alleyway silhouette
 	var pipe_ew: bool = (mask & (DIR_N | DIR_S)) != 0
 	var pipe_mesh := MeshBuilder.create_faceted_cylinder(0.18, 0.18, 9.2, 6)
 	var rot: Vector3 = Vector3(0.0, 0.0, 90.0) if pipe_ew else Vector3(90.0, 0.0, 0.0)
 	MeshBuilder.add_mesh_part(vis, "Pipe1", pipe_mesh, _mat_steel, Vector3(0.0, 4.3, -1.6 if pipe_ew else 0.0), rot)
 	MeshBuilder.add_mesh_part(vis, "Pipe2", pipe_mesh, _mat_dark_metal, Vector3(0.0, 4.7, 1.8 if pipe_ew else 0.0), rot)
+	var duct_sz := Vector3(9.0, 0.48, 0.52) if pipe_ew else Vector3(0.52, 0.48, 9.0)
+	MeshBuilder.add_mesh_part(vis, "AlleyDuct", MeshBuilder.create_faceted_box(duct_sz), _mat_steel, Vector3(0.0, 4.85, 0.0))
 
-	# Moody alley sconce light
-	MeshBuilder.add_mesh_part(vis, "AlleyBulb", MeshBuilder.create_faceted_box(Vector3(0.32, 0.16, 0.32)), _mat_neon_cyan, Vector3(0.0, 4.05, 0.0), Vector3.ZERO, false)
+	# Moody caged alley bulb
 	if not _is_headless() and (gx + gz) % 2 == 0:
-		var light := OmniLight3D.new()
-		light.position = Vector3(0.0, 3.7, 0.0)
-		if biome_type == BiomeType.INDUSTRIAL_HAZARD:
-			light.light_color = Color(0.54, 0.96, 0.48)
-		elif biome_type == BiomeType.OVERGROWN_SUBURB:
-			light.light_color = Color(1.0, 0.84, 0.56)
-		else:
-			light.light_color = Color(0.55, 0.88, 0.96)
-		light.light_energy = 1.65
-		light.omni_range = 12.0
-		light.omni_attenuation = 1.4
-		light.shadow_enabled = false
-		vis.add_child(light)
+		var bulb := Atmosphere.add_caged_bulb(vis, Vector3(0.0, 4.15, 0.0), 1.85, 9.5, 0.35)
+		var bl := bulb.get_node_or_null("BulbLight") as OmniLight3D
+		if bl != null:
+			bl.shadow_enabled = ((gx + gz) % 4 == 0)
 
 
 func _build_tile_storefront(gx: int, gz: int, center: Vector3, mask: int) -> void:
@@ -1359,21 +1335,26 @@ func _build_storefront_facade(gx: int, gz: int, center: Vector3, vis: Node3D, di
 	facade.rotation_degrees.y = rot_y
 	vis.add_child(facade)
 
-	# Dark shop windows + diagonal wooden barricade planks across them
+	# Dark shop windows + splintered diagonal wooden barricade planks across them
 	var front_z: float = shop_depth * 0.5 + 0.04
 	var win_mesh := MeshBuilder.create_faceted_box(Vector3(3.2, 2.0, 0.08))
-	var plank_mesh := MeshBuilder.create_faceted_box(Vector3(3.5, 0.24, 0.12))
+	var plank_mesh := MeshBuilder.create_faceted_box(Vector3(3.5, 0.22, 0.10))
+	var plank_short := MeshBuilder.create_faceted_box(Vector3(2.2, 0.18, 0.09))
 	for wx in [-3.4, 3.4]:
 		MeshBuilder.add_mesh_part(facade, "ShopWin_%d" % int(wx), win_mesh, _mat_window_dark, Vector3(wx, 1.75, front_z), Vector3.ZERO, false)
-		MeshBuilder.add_mesh_part(facade, "PlankA_%d" % int(wx), plank_mesh, _mat_wood_board, Vector3(wx, 1.35, front_z + 0.06), Vector3(0.0, 0.0, 8.0))
-		MeshBuilder.add_mesh_part(facade, "PlankB_%d" % int(wx), plank_mesh, _mat_wood_board, Vector3(wx, 2.15, front_z + 0.06), Vector3(0.0, 0.0, -6.0))
+		MeshBuilder.add_mesh_part(facade, "PlankA_%d" % int(wx), plank_mesh, _mat_wood_board, Vector3(wx, 1.25, front_z + 0.06), Vector3(0.0, 0.0, 9.0))
+		MeshBuilder.add_mesh_part(facade, "PlankB_%d" % int(wx), plank_mesh, _mat_wood_board, Vector3(wx, 1.82, front_z + 0.08), Vector3(0.0, 0.0, -7.0))
+		MeshBuilder.add_mesh_part(facade, "PlankC_%d" % int(wx), plank_short, _mat_wood_board, Vector3(wx + 0.35, 2.35, front_z + 0.06), Vector3(0.0, 0.0, 14.0))
 
-	# Recessed dark entry doorway
+	# Recessed dark entry doorway + boarded plank + small rubble cluster
 	MeshBuilder.add_mesh_part(facade, "ShopDoor", MeshBuilder.create_faceted_box(Vector3(1.8, 2.4, 0.12)), _mat_window_dark, Vector3(0.0, 1.2, front_z), Vector3.ZERO, false)
+	MeshBuilder.add_mesh_part(facade, "DoorPlank", plank_short, _mat_wood_board, Vector3(0.0, 1.45, front_z + 0.08), Vector3(0.0, 0.0, -11.0))
+	MeshBuilder.add_mesh_part(facade, "DoorDebrisA", MeshBuilder.create_faceted_box(Vector3(0.36, 0.16, 0.28)), _mat_rubble, Vector3(-0.7, 0.08, front_z + 0.25), Vector3(5.0, 22.0, 0.0), false)
+	MeshBuilder.add_mesh_part(facade, "DoorDebrisB", MeshBuilder.create_faceted_box(Vector3(0.24, 0.12, 0.22)), _mat_rubble, Vector3(0.65, 0.06, front_z + 0.22), Vector3(-6.0, -18.0, 4.0), false)
 	# Sloped storefront awning canopy
 	MeshBuilder.add_mesh_part(facade, "Awning", MeshBuilder.create_faceted_box(Vector3(11.6, 0.18, 2.1)), _mat_corrugated, Vector3(0.0, 3.35, front_z + 0.9), Vector3(16.0, 0.0, 0.0))
 	# Broken glowing neon shop sign bar
-	var neon_mat: StandardMaterial3D = _mat_neon_pink if ((gx + gz) % 2 == 0) else _mat_neon_cyan
+	var neon_mat: Material = _mat_neon_pink if ((gx + gz) % 2 == 0) else _mat_neon_cyan
 	MeshBuilder.add_mesh_part(facade, "NeonBack", MeshBuilder.create_faceted_box(Vector3(5.6, 0.65, 0.18)), _mat_dark_metal, Vector3(0.0, 4.35, front_z + 0.08))
 	MeshBuilder.add_mesh_part(facade, "NeonTube", MeshBuilder.create_faceted_box(Vector3(4.9, 0.24, 0.10)), neon_mat, Vector3(0.0, 4.35, front_z + 0.20), Vector3(0.0, 0.0, 3.0), false)
 
@@ -1384,6 +1365,7 @@ func _build_storefront_facade(gx: int, gz: int, center: Vector3, vis: Node3D, di
 		sign_light.light_energy = 1.85 if biome_type == BiomeType.MIDNIGHT_DOWNTOWN else 1.45
 		sign_light.omni_range = 11.5
 		sign_light.omni_attenuation = 1.4
+		sign_light.light_volumetric_fog_energy = 1.4
 		sign_light.shadow_enabled = false
 		facade.add_child(sign_light)
 
@@ -1400,19 +1382,13 @@ func _build_tile_gas_station(gx: int, gz: int, center: Vector3, mask: int) -> vo
 	var canopy_h: float = 4.55
 	MeshBuilder.add_mesh_part(vis, "CanopyRoof", MeshBuilder.create_faceted_box(Vector3(7.8, 0.65, 6.2)), _mat_steel, Vector3(0.0, canopy_h, 0.0))
 	MeshBuilder.add_mesh_part(vis, "CanopyTrim", MeshBuilder.create_faceted_box(Vector3(8.0, 0.20, 6.4)), _mat_hazard, Vector3(0.0, canopy_h - 0.12, 0.0))
-	# Glowing canopy underside fluorescent lights
-	MeshBuilder.add_mesh_part(vis, "CanopyTube1", MeshBuilder.create_faceted_box(Vector3(4.8, 0.08, 0.28)), _mat_lamp_sodium, Vector3(0.0, canopy_h - 0.36, -1.2), Vector3.ZERO, false)
-	MeshBuilder.add_mesh_part(vis, "CanopyTube2", MeshBuilder.create_faceted_box(Vector3(4.8, 0.08, 0.28)), _mat_lamp_sodium, Vector3(0.0, canopy_h - 0.36, 1.2), Vector3.ZERO, false)
-
+	# Glowing canopy underside fluorescent fixture
 	if not _is_headless():
-		var canopy_light := OmniLight3D.new()
-		canopy_light.position = Vector3(0.0, canopy_h - 0.7, 0.0)
-		canopy_light.light_color = Color(0.86, 0.96, 0.62) if biome_type == BiomeType.INDUSTRIAL_HAZARD else Color(1.0, 0.86, 0.60)
-		canopy_light.light_energy = 2.4
-		canopy_light.omni_range = 16.0
-		canopy_light.omni_attenuation = 1.35
-		canopy_light.shadow_enabled = false
-		vis.add_child(canopy_light)
+		var fluor_col := Color(0.84, 0.96, 0.58) if biome_type == BiomeType.INDUSTRIAL_HAZARD else Color(0.92, 0.94, 0.78)
+		Atmosphere.add_fluorescent_fixture(
+			vis, Vector3(0.0, canopy_h - 0.34, 0.0), 3.6, 0.0,
+			fluor_col, 2.4, 15.0, FlickerLight.Mode.FLUORESCENT, true, 0.05
+		)
 
 	# 4 slim canopy support pillars + 2 ruined fuel pump islands
 	for px in [-2.7, 2.7]:
@@ -1466,7 +1442,10 @@ func _build_tile_dead_end(gx: int, gz: int, center: Vector3, mask: int) -> void:
 	holder.rotation_degrees.y = yaw
 	vis.add_child(holder)
 	MeshBuilder.add_mesh_part(holder, "HazardBar", MeshBuilder.create_faceted_box(Vector3(4.3, 0.24, 0.72)), _mat_hazard, Vector3(0.0, 1.32, 0.0))
-	MeshBuilder.add_mesh_part(holder, "WarnRed", MeshBuilder.create_faceted_box(Vector3(0.32, 0.28, 0.32)), _mat_beacon_red, Vector3(0.0, 1.56, 0.0), Vector3.ZERO, false)
+	if not _is_headless():
+		Atmosphere.add_emergency_strobe(holder, Vector3(0.0, 1.56, 0.0), 2.4, 7.0)
+	else:
+		MeshBuilder.add_mesh_part(holder, "WarnRed", MeshBuilder.create_faceted_box(Vector3(0.32, 0.28, 0.32)), _mat_beacon_red, Vector3(0.0, 1.56, 0.0), Vector3.ZERO, false)
 
 
 func _build_closed_edge_structures(gx: int, gz: int, center: Vector3, mask: int, depth: float, tall_industrial: bool) -> void:
@@ -1494,7 +1473,7 @@ func _build_single_closed_wall(gx: int, gz: int, center: Vector3, dir_bit: int, 
 			pos = center + Vector3(offset_mag, h * 0.5, 0.0)
 			sz = Vector3(depth, h, 13.6)
 
-	var mat: StandardMaterial3D = _mat_corrugated if tall_industrial else _pick_building_mat()
+	var mat: Material = _mat_corrugated if tall_industrial else _pick_building_mat()
 	MeshBuilder.add_static_box(
 		_geometry_root, "Wall_%d_%d_%d" % [gx, gz, dir_bit],
 		sz, mat, pos, Vector3.ZERO, 1
@@ -1523,6 +1502,24 @@ func _build_single_closed_wall(gx: int, gz: int, center: Vector3, dir_bit: int, 
 		_:
 			mount_pos = center + Vector3(inner_dist, 1.55, 0.0)
 			mount_rot_y = -90.0
+
+	# Visual-only wall storytelling details (pilasters, horizontal conduit, debris tucked at wall base)
+	if not _is_headless():
+		var wall_deco := Node3D.new()
+		wall_deco.position = Vector3(mount_pos.x, 0.0, mount_pos.z)
+		wall_deco.rotation_degrees.y = mount_rot_y
+		_visual_root.add_child(wall_deco)
+		var pil_m := MeshBuilder.create_faceted_box(Vector3(0.52, h, 0.28))
+		MeshBuilder.add_mesh_part(wall_deco, "PilL", pil_m, _mat_concrete, Vector3(-4.6, h * 0.5, 0.10))
+		MeshBuilder.add_mesh_part(wall_deco, "PilR", pil_m, _mat_concrete, Vector3(4.6, h * 0.5, 0.10))
+		var cond_m := MeshBuilder.create_faceted_cylinder(0.055, 0.055, 10.4, 5)
+		MeshBuilder.add_mesh_part(wall_deco, "ConduitA", cond_m, _mat_dark_metal, Vector3(0.0, 2.95, 0.08), Vector3(0.0, 0.0, 90.0))
+		MeshBuilder.add_mesh_part(wall_deco, "ConduitB", cond_m, _mat_dark_metal, Vector3(0.0, 3.22, 0.08), Vector3(0.0, 0.0, 90.0))
+		if tall_industrial:
+			MeshBuilder.add_mesh_part(wall_deco, "WallDuct", MeshBuilder.create_faceted_box(Vector3(8.0, 0.42, 0.34)), _mat_steel, Vector3(0.0, 4.05, 0.15))
+		if (gx + gz + dir_bit) % 2 == 0:
+			MeshBuilder.add_mesh_part(wall_deco, "BaseDebrisA", MeshBuilder.create_faceted_box(Vector3(0.45, 0.16, 0.32)), _mat_rubble, Vector3(-3.1, 0.08, 0.20), Vector3(4.0, 18.0, -5.0), false)
+			MeshBuilder.add_mesh_part(wall_deco, "BaseDebrisB", MeshBuilder.create_faceted_box(Vector3(0.32, 0.13, 0.24)), _mat_rubble, Vector3(2.9, 0.065, 0.18), Vector3(-5.0, -24.0, 6.0), false)
 
 	_wall_mount_spots.append({
 		"pos": mount_pos,
@@ -1971,6 +1968,45 @@ func _build_wall_buys() -> void:
 		_wall_buys.append(wb)
 
 
+func _build_perk_set_pieces() -> void:
+	if _is_headless():
+		return
+	var styles: Array[int] = [
+		PerkMachineProp.Style.JUGGERNOG_RED,
+		PerkMachineProp.Style.SPEED_GREEN,
+		PerkMachineProp.Style.DOUBLE_AMBER,
+	]
+	var placed: int = 0
+	var used_cells: Dictionary = {}
+	for spot in _wall_mount_spots:
+		if placed >= styles.size():
+			break
+		var c: Vector2i = spot["cell"]
+		if used_cells.has(c) or c == _player_spawn_cell or c == _beacon_cell or c == _pap_cell:
+			continue
+		var pos: Vector3 = spot["pos"]
+		var rot_y: float = float(spot["rot_y"])
+		# Offset slightly along the wall and step forward 0.45m so it doesn't overlap chalk wall buys
+		var fwd := Vector3(sin(deg_to_rad(rot_y)), 0.0, cos(deg_to_rad(rot_y)))
+		var right := Vector3(cos(deg_to_rad(rot_y)), 0.0, -sin(deg_to_rad(rot_y)))
+		var perk_pos: Vector3 = Vector3(pos.x, 0.0, pos.z) + right * 2.6 + fwd * 0.45
+		if _is_inside_bus_corridor(perk_pos) or perk_pos.distance_to(_beacon_pos) < 3.5:
+			continue
+		var too_close: bool = false
+		for wb in _wall_buys:
+			if wb != null and Vector2(perk_pos.x - wb.position.x, perk_pos.z - wb.position.z).length() < 2.2:
+				too_close = true
+				break
+		if too_close:
+			continue
+		var perk := PerkMachineProp.create(styles[placed])
+		perk.position = perk_pos
+		perk.rotation_degrees.y = rot_y
+		_visual_root.add_child(perk)
+		used_cells[c] = true
+		placed += 1
+
+
 func _build_supply_crates() -> void:
 	_supply_crates.clear()
 	var crate_cells: Array[Vector2i] = []
@@ -2055,8 +2091,9 @@ func _add_streetlamp(parent: Node3D, local_pos: Vector3, with_light: bool) -> vo
 				omni.light_color = Color(1.0, 0.80, 0.50)
 				base_e = 2.25
 		omni.light_energy = base_e
-		omni.omni_range = 15.5
-		omni.omni_attenuation = 1.4
+		omni.omni_range = 13.0
+		omni.omni_attenuation = 1.5
+		omni.light_volumetric_fog_energy = 1.4
 		omni.shadow_enabled = false
 		lamp.add_child(omni)
 
@@ -2171,7 +2208,7 @@ func _decorate_tile_for_biome(
 						MeshBuilder.add_mesh_part(deco, "LitWin_%d_%d" % [dir_bit, int(idx_w * 10)], w_mesh, _mat_window_lit, win_off + shift, Vector3.ZERO, false)
 						MeshBuilder.add_mesh_part(deco, "LitWinUp_%d_%d" % [dir_bit, int(idx_w * 10)], w_mesh, _mat_window_lit, win_off + shift + Vector3(0.0, 2.1, 0.0), Vector3.ZERO, false)
 				# Subtle neon roof accent stripe
-				var neon_m: StandardMaterial3D = _mat_neon_cyan if ((gx + gz) % 2 == 0) else _mat_neon_pink
+				var neon_m: Material = _mat_neon_cyan if ((gx + gz) % 2 == 0) else _mat_neon_pink
 				var trim_sz := Vector3(7.6, 0.14, 0.14) if (dir_bit == DIR_N or dir_bit == DIR_S) else Vector3(0.14, 0.14, 7.6)
 				MeshBuilder.add_mesh_part(deco, "RoofNeon_%d" % dir_bit, MeshBuilder.create_faceted_box(trim_sz), neon_m, Vector3(win_off.x, 5.2 + tower_h - 0.35, win_off.z), Vector3.ZERO, false)
 
@@ -2200,6 +2237,7 @@ func _add_fire_barrel(parent: Node3D, local_pos: Vector3, phase_offset: float) -
 		fire_light.light_energy = 2.15
 		fire_light.omni_range = 10.5
 		fire_light.omni_attenuation = 1.45
+		fire_light.light_volumetric_fog_energy = 1.4
 		fire_light.shadow_enabled = false
 		barrel.add_child(fire_light)
 		_flicker_lights.append({
@@ -2235,7 +2273,7 @@ func _make_tile_visual_node(node_name: String, center: Vector3) -> Node3D:
 	return n
 
 
-func _pick_building_mat() -> StandardMaterial3D:
+func _pick_building_mat() -> Material:
 	var idx: int = _rng.randi() % 3
 	if idx == 0:
 		return _mat_building_a

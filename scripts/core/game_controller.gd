@@ -605,6 +605,11 @@ func _build_scene_hierarchy() -> void:
 	_hud.name = "GameHUD"
 	add_child(_hud)
 
+	# Film grain + vignette post overlay (CanvasLayer 5: above 3D, below the HUD at layer 10)
+	if DisplayServer.get_name() != "headless":
+		var grain := ScreenGrainOverlay.new()
+		add_child(grain)
+
 	_merchant_ui = MerchantUI.new()
 	_merchant_ui.name = "MerchantUI"
 	add_child(_merchant_ui)

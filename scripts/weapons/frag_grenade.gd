@@ -59,11 +59,11 @@ func _process(delta: float) -> void:
 
 
 func _build_visual() -> void:
-	var mat_olive := MeshBuilder.create_flat_material(Color(0.24, 0.31, 0.19), 0.85, 0.12)
-	var mat_metal := MeshBuilder.create_flat_material(Color(0.32, 0.34, 0.38), 0.45, 0.65)
-	var mat_band := MeshBuilder.create_flat_material(Color(0.84, 0.62, 0.12), 0.72, 0.08)
-	_blink_mat_on = MeshBuilder.create_flat_material(Color(1.0, 0.20, 0.12), 0.2, 0.0, Color(1.0, 0.18, 0.08), 3.6)
-	_blink_mat_off = MeshBuilder.create_flat_material(Color(0.30, 0.08, 0.06), 0.6, 0.0)
+	var mat_olive := GrimeMaterials.painted_metal(Color(0.20, 0.26, 0.16), 0.25, 0.45, GrimeMaterials.Space.OBJECT, 10.0)
+	var mat_metal := GrimeMaterials.gunmetal(Color(0.18, 0.20, 0.22), 0.34, 0.4, 0.88)
+	var mat_band := GrimeMaterials.painted_metal(Color(0.72, 0.52, 0.10), 0.2, 0.35, GrimeMaterials.Space.OBJECT, 10.0)
+	_blink_mat_on = GrimeMaterials.glow(Color(1.0, 0.20, 0.12), 3.6, false)
+	_blink_mat_off = MeshBuilder.create_flat_material(Color(0.24, 0.06, 0.05), 0.6, 0.0)
 
 	var rig := Node3D.new()
 	rig.name = "GrenadeMesh"
